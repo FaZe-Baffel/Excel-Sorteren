@@ -6,11 +6,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from main import (
     build_workbook,
     build_api_sample,
+    load_source_dataframe,
     preview_workbook,
     parse_context_rows,
     request_transform,
@@ -34,6 +35,35 @@ def stream_chunks(*contents, finish_reason=None):
 
 
 class TransformTests(unittest.TestCase):
+    def test_load_source_dataframe_expands_headers_and_cleans_values(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "source.xlsx"
+            workbook = Workbook()
+            worksheet = workbook.active
+            worksheet.merge_cells("A1:B1")
+            worksheet["A1"] = " Customer\xa0 Info "
+            worksheet["A2"] = " Name "
+            worksheet["B2"] = "Name"
+            worksheet["C1"] = "Status"
+            worksheet["C2"] = " Active "
+            worksheet["D3"] = "this column has no name"
+            worksheet["A3"] = " Ada\xa0  Lovelace "
+            worksheet["B3"] = "  duplicate   header "
+            worksheet["C3"] = "  In\xa0 Progress "
+            workbook.save(source)
+            workbook.close()
+
+            frame = load_source_dataframe(source)
+
+        self.assertEqual(
+            list(frame.columns),
+            ["Customer Info - Name", "Customer Info - Name_2", "Status - Active"],
+        )
+        self.assertEqual(
+            frame.iloc[0].tolist(),
+            ["Ada Lovelace", "duplicate header", "In Progress"],
+        )
+
     def test_api_sample_contains_only_columns_and_first_three_rows(self):
         frame = pd.DataFrame({"name": ["Ada", "Lin", "Grace", "Private fourth row"]})
         sample = json.loads(build_api_sample(frame))
@@ -422,6 +452,22 @@ ws._add_table(_helper(_))
                 with self.assertRaises(ValueError):
                     validate_transform_code(code)
 
+    def test_main_guard_is_unwrapped_and_unlisted_methods_are_allowed(self):
+        frame = pd.DataFrame({"value": [1]})
+        code = """
+if __name__ == "__main__":
+    import pandas as pd
+    ws = wb.create_sheet("Data")
+    ws.append(list(df.columns))
+    ws.append(list(df.iloc[0]))
+"""
+
+        workbook = build_workbook(frame, code)
+
+        self.assertEqual(workbook["Data"]["A1"].value, "value")
+        self.assertEqual(workbook["Data"]["A2"].value, 1)
+        self.assertEqual(validate_transform_code("value = df.mean()"), "value = df.mean()")
+
     def test_workbook_code_allows_safe_collection_methods_and_blocks_io(self):
         code = """
 items = [1, 2]
@@ -440,15 +486,20 @@ unique_values.add(value)
 """
         self.assertEqual(validate_transform_code(code), code)
 
-        for code in (
-            'pd.read_excel("input.xlsx")',
-            'df.to_excel("output.xlsx")',
-            "wb.remove(wb.active)",
-            "wb.save('output.xlsx')",
+        for code, blocked_name in (
+            ('pd.read_excel("input.xlsx")', "read_excel"),
+            ('df.to_excel("output.xlsx")', "to_excel"),
+            ("wb.remove(wb.active)", "remove"),
+            ("wb.save('output.xlsx')", "save"),
         ):
             with self.subTest(code=code):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(
+                    ValueError, f"Niet-toegestane functie of methode: {blocked_name}\\."
+                ):
                     validate_transform_code(code)
+
+        with self.assertRaisesRegex(ValueError, "__class__"):
+            validate_transform_code("value = df.__class__")
 
     def test_workbook_code_can_transform_df_before_building_sheets(self):
         frame = pd.DataFrame({"value": [1, None, 2]})

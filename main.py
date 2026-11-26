@@ -14,7 +14,7 @@ import customtkinter as ctk
 import pandas as pd
 from dotenv import load_dotenv
 from openai import OpenAI
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -58,300 +58,6 @@ PROVIDERS = {
     },
 }
 
-SAFE_DATAFRAME_METHODS = {
-    "abs",
-    "apply",
-    "applymap",
-    "assign",
-    "copy",
-    "astype",
-    "clip",
-    "drop",
-    "drop_duplicates",
-    "dropna",
-    "duplicated",
-    "fillna",
-    "filter",
-    "mask",
-    "map",
-    "reindex",
-    "rename",
-    "replace",
-    "reset_index",
-    "round",
-    "set_index",
-    "sort_index",
-    "sort_values",
-    "itertuples",
-    "iterrows",
-    "where",
-}
-SAFE_STRING_METHODS = {
-    "items",
-    "format",
-    "format_map",
-    "capitalize",
-    "casefold",
-    "contains",
-    "count",
-    "endswith",
-    "extract",
-    "extractall",
-    "find",
-    "get",
-    "isalnum",
-    "isalpha",
-    "isdigit",
-    "islower",
-    "isspace",
-    "istitle",
-    "isupper",
-    "join",
-    "len",
-    "lower",
-    "lstrip",
-    "match",
-    "normalize",
-    "pad",
-    "removeprefix",
-    "removesuffix",
-    "repeat",
-    "replace",
-    "rsplit",
-    "rstrip",
-    "slice",
-    "slice_replace",
-    "split",
-    "startswith",
-    "strip",
-    "title",
-    "upper",
-    "wrap",
-}
-SAFE_COLLECTION_METHODS = {
-    "extend",
-    "index",
-    "keys",
-    "pop",
-    "update",
-    "values",
-}
-SAFE_DATETIME_METHODS = {
-    "ceil",
-    "day_name",
-    "floor",
-    "fromisoformat",
-    "fromtimestamp",
-    "isocalendar",
-    "isoweekday",
-    "month_name",
-    "normalize",
-    "round",
-    "strftime",
-    "strptime",
-    "timestamp",
-    "today",
-    "utcnow",
-    "weekday",
-    "now",
-    "isoformat",
-    "date",
-    "time",
-    "replace",
-    "astimezone",
-    "utcoffset",
-    "tzname",
-    "dst",
-    "toordinal",
-    "timetuple",
-    "to_period",
-    "tz_convert",
-    "tz_localize",
-}
-SAFE_PANDAS_FUNCTIONS = {
-    "concat",
-    "isna",
-    "notna",
-    "to_datetime",
-    "to_numeric",
-    "to_timedelta",
-}
-SAFE_MODULE_ATTRIBUTES = {
-    "re": {
-        "A",
-        "ASCII",
-        "DEBUG",
-        "DOTALL",
-        "I",
-        "IGNORECASE",
-        "L",
-        "LOCALE",
-        "M",
-        "MULTILINE",
-        "S",
-        "U",
-        "UNICODE",
-        "VERBOSE",
-        "X",
-        "compile",
-        "escape",
-        "findall",
-        "finditer",
-        "fullmatch",
-        "match",
-        "search",
-        "split",
-        "sub",
-        "subn",
-    },
-    "datetime": {
-        "MAXYEAR",
-        "MINYEAR",
-        "date",
-        "datetime",
-        "time",
-        "timedelta",
-        "timezone",
-    },
-    "math": {
-        "ceil",
-        "e",
-        "fabs",
-        "floor",
-        "inf",
-        "isfinite",
-        "isinf",
-        "isnan",
-        "nan",
-        "pi",
-        "sqrt",
-        "trunc",
-    },
-}
-SAFE_MODULE_FUNCTIONS = {
-    "re": {
-        "compile",
-        "escape",
-        "findall",
-        "finditer",
-        "fullmatch",
-        "match",
-        "search",
-        "split",
-        "sub",
-        "subn",
-    },
-    "datetime": {"date", "datetime", "time", "timedelta", "timezone"},
-    "math": {
-        "ceil",
-        "fabs",
-        "floor",
-        "isfinite",
-        "isinf",
-        "isnan",
-        "sqrt",
-        "trunc",
-    },
-}
-SAFE_OPENPYXL_METHODS = {
-    "add",
-    "add_data_validation",
-    "add_table",
-    "append",
-    "calculate_dimension",
-    "cell",
-    "create_sheet",
-    "iter_cols",
-    "iter_rows",
-    "merge_cells",
-    "remove",
-    "unmerge_cells",
-}
-SAFE_OPENPYXL_ATTRIBUTES = {
-    "active",
-    "allow_blank",
-    "alignment",
-    "auto_filter",
-    "border",
-    "column",
-    "column_dimensions",
-    "comment",
-    "conditional_formatting",
-    "coordinate",
-    "data_type",
-    "dimensions",
-    "error",
-    "errorTitle",
-    "fill",
-    "font",
-    "formula1",
-    "formula2",
-    "freeze_panes",
-    "has_style",
-    "height",
-    "hyperlink",
-    "max_column",
-    "max_row",
-    "min_column",
-    "min_row",
-    "number_format",
-    "protection",
-    "prompt",
-    "promptTitle",
-    "row",
-    "row_dimensions",
-    "sheetnames",
-    "showDropDown",
-    "showErrorMessage",
-    "showInputMessage",
-    "style",
-    "tableStyleInfo",
-    "title",
-    "type",
-    "value",
-    "width",
-    "worksheets",
-}
-SAFE_ATTRIBUTES = (
-    SAFE_DATAFRAME_METHODS
-    | SAFE_STRING_METHODS
-    | SAFE_DATETIME_METHODS
-    | SAFE_COLLECTION_METHODS
-    | SAFE_PANDAS_FUNCTIONS
-    | SAFE_OPENPYXL_METHODS
-    | SAFE_OPENPYXL_ATTRIBUTES
-    | {
-        "columns",
-        "date",
-        "day",
-        "dayofweek",
-        "dtypes",
-        "dt",
-        *SAFE_MODULE_ATTRIBUTES["re"],
-        *SAFE_MODULE_ATTRIBUTES["datetime"],
-        *SAFE_MODULE_ATTRIBUTES["math"],
-        "hour",
-        "index",
-        "iloc",
-        "loc",
-        "minute",
-        "month",
-        "NA",
-        "NaT",
-        "quarter",
-        "second",
-        "shape",
-        "str",
-        "week",
-        "weekday",
-        "year",
-        "empty",
-        "itertuples",
-        "iterrows",
-        "tolist",
-        "values",
-    }
-)
 SAFE_FACTORY_NAMES = {
     "Alignment",
     "Border",
@@ -702,8 +408,29 @@ def strip_safe_imports(code):
             return node.module.split(".", 1)[0] in safe_roots
         return False
 
+    has_main_guard = False
+    unwrapped_body = []
+    for node in tree.body:
+        if (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name)
+            and node.test.left.id == "__name__"
+            and len(node.test.ops) == 1
+            and isinstance(node.test.ops[0], ast.Eq)
+            and len(node.test.comparators) == 1
+            and isinstance(node.test.comparators[0], ast.Constant)
+            and node.test.comparators[0].value == "__main__"
+        ):
+            has_main_guard = True
+            unwrapped_body.extend(node.body)
+        else:
+            unwrapped_body.append(node)
+    if has_main_guard:
+        tree.body = unwrapped_body
+
     safe_imports = [node for node in tree.body if is_safe_import(node)]
-    if not safe_imports:
+    if not safe_imports and not has_main_guard:
         return code
 
     remaining_nodes = [node for node in tree.body if node not in safe_imports]
@@ -712,7 +439,7 @@ def strip_safe_imports(code):
         for index, first in enumerate(tree.body)
         for second in tree.body[index + 1 :]
     )
-    if has_shared_lines:
+    if has_main_guard or has_shared_lines:
         tree.body = remaining_nodes
         return ast.unparse(tree)
 
@@ -800,15 +527,11 @@ def validate_transform_code(code):
         if not isinstance(node, ALLOWED_AST_NODES):
             raise ValueError(f"Niet-toegestane codeconstructie: {type(node).__name__}.")
         if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            raise ValueError("Privé- en dunder-attributen zijn niet toegestaan.")
+            raise ValueError(
+                f"Privé- en dunder-attributen zijn niet toegestaan: {node.attr}."
+            )
         if isinstance(node, ast.Name) and node.id not in allowed_names:
             raise ValueError(f"Niet-toegestane naam in code: {node.id}.")
-        if (
-            isinstance(node, ast.Attribute)
-            and node.attr not in SAFE_ATTRIBUTES
-            and node.attr[0:1] != "_"
-        ):
-            raise ValueError(f"Niet-toegestaan attribuut: {node.attr}.")
         if isinstance(node, ast.Call):
             function = node.func
             if isinstance(function, ast.Name):
@@ -820,28 +543,8 @@ def validate_transform_code(code):
             elif isinstance(function, ast.Attribute):
                 if function.attr in BLOCKED_METHOD_NAMES:
                     allowed = False
-                elif function.attr in {"format", "format_map"}:
-                    template = function.value
-                    allowed = (
-                        isinstance(template, ast.Constant)
-                        and isinstance(template.value, str)
-                        and "__" not in template.value
-                    )
-                elif (
-                    isinstance(function.value, ast.Name)
-                    and function.value.id in SAFE_MODULE_FUNCTIONS
-                ):
-                    allowed = function.attr in SAFE_MODULE_FUNCTIONS[function.value.id]
-                elif isinstance(function.value, ast.Name) and function.value.id == "pd":
-                    allowed = function.attr in SAFE_PANDAS_FUNCTIONS
                 else:
-                    allowed = function.attr in (
-                        SAFE_DATAFRAME_METHODS
-                        | SAFE_STRING_METHODS
-                        | SAFE_DATETIME_METHODS
-                        | SAFE_COLLECTION_METHODS
-                        | SAFE_OPENPYXL_METHODS
-                    ) or function.attr[0:1] == "_"
+                    allowed = not function.attr.startswith("__")
             else:
                 allowed = False
             if not allowed:
@@ -1183,6 +886,59 @@ def request_transform(
     return workbook, code
 
 
+def _clean_source_value(value):
+    if isinstance(value, str):
+        return " ".join(value.replace("\xa0", " ").split())
+    return value
+
+
+def load_source_dataframe(source_path):
+    workbook = load_workbook(source_path, data_only=True)
+    worksheet = workbook.active
+    for merged_range in list(worksheet.merged_cells.ranges):
+        if merged_range.min_row <= 1 <= merged_range.max_row:
+            header = worksheet.cell(row=1, column=merged_range.min_col).value
+            worksheet.unmerge_cells(str(merged_range))
+            for column in range(merged_range.min_col, merged_range.max_col + 1):
+                worksheet.cell(row=1, column=column).value = header
+
+    headers = []
+    source_columns = []
+    used_headers = set()
+    duplicate_counts = {}
+    for column in range(1, worksheet.max_column + 1):
+        first_header = _clean_source_value(worksheet.cell(row=1, column=column).value)
+        second_header = _clean_source_value(worksheet.cell(row=2, column=column).value)
+        first_header = "" if first_header is None else str(first_header)
+        second_header = "" if second_header is None else str(second_header)
+        if first_header and second_header:
+            header = f"{first_header} - {second_header}"
+        else:
+            header = first_header or second_header
+        if not header:
+            continue
+
+        base_header = header
+        suffix = duplicate_counts.get(base_header, 1)
+        while header in used_headers:
+            suffix += 1
+            header = f"{base_header}_{suffix}"
+        duplicate_counts[base_header] = suffix
+        used_headers.add(header)
+        headers.append(header)
+        source_columns.append(column)
+
+    rows = [
+        [
+            _clean_source_value(worksheet.cell(row=row, column=column).value)
+            for column in source_columns
+        ]
+        for row in range(3, worksheet.max_row + 1)
+    ]
+    workbook.close()
+    return pd.DataFrame(rows, columns=headers)
+
+
 class ExcelSorterenApp(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -1417,7 +1173,7 @@ class ExcelSorterenApp(ctk.CTk):
 
     def _process_worker(self, source_path, instruction, config):
         try:
-            frame = pd.read_excel(source_path, engine="openpyxl")
+            frame = load_source_dataframe(source_path)
             result, code = request_transform(
                 frame,
                 instruction,
