@@ -1,7 +1,8 @@
-customtkinter
 flask
+gunicorn
 pandas
+numpy
 openpyxl
 openai
 python-dotenv
-pyinstaller
+werkzeug

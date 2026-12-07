@@ -9,8 +9,9 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from flask import Flask, jsonify, render_template, request, send_file, url_for
-from openai import OpenAIError
+from openai import OpenAI, OpenAIError
 from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import secure_filename
 from openpyxl.utils.exceptions import InvalidFileException
 
@@ -21,6 +22,7 @@ from main import (
     preview_workbook,
     request_transform,
     request_vba_module,
+    validate_api_base_url,
 )
 
 
@@ -32,6 +34,15 @@ results_lock = threading.Lock()
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+proxy_hops = int(os.getenv("PROXY_FIX_HOPS", "1"))
+app.wsgi_app = ProxyFix(
+    app.wsgi_app,
+    x_for=proxy_hops,
+    x_proto=proxy_hops,
+    x_host=proxy_hops,
+    x_port=proxy_hops,
+    x_prefix=proxy_hops,
+)
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger(__name__)
 
@@ -59,7 +70,49 @@ def set_response_headers(response):
         "img-src 'self' data:; "
         "frame-ancestors 'self' https://www.figma.com https://figma.com"
     )
+    allowed_origins = {
+        origin.strip()
+        for origin in os.getenv("CORS_ALLOW_ORIGINS", "*").split(",")
+        if origin.strip()
+    }
+    request_origin = request.headers.get("Origin")
+    if "*" in allowed_origins:
+        response.headers["Access-Control-Allow-Origin"] = "*"
+    elif request_origin in allowed_origins:
+        response.headers["Access-Control-Allow-Origin"] = request_origin
+        response.vary.add("Origin")
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
     return response
+
+
+@app.before_request
+def handle_api_preflight():
+    if request.path.startswith("/api/") and request.method == "OPTIONS":
+        return "", 204
+    return None
+
+
+def _cloud_mode_enabled():
+    return os.getenv("CLOUD_MODE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _provider_is_available(provider):
+    return provider in PROVIDERS and not (
+        _cloud_mode_enabled() and provider == "Ollama (lokaal)"
+    )
+
+
+def _redact_api_key(message, api_key):
+    secret = api_key.strip() if isinstance(api_key, str) else ""
+    if secret:
+        return message.replace(secret, "[REDACTED]")
+    return message
 
 
 @app.get("/")
@@ -87,6 +140,63 @@ def _prune_results(now):
         results.pop(result_id, None)
 
 
+@app.get("/api/providers")
+def list_providers():
+    providers = {
+        name: {
+            "url": os.getenv(settings["url"], settings["default_url"]),
+            "model": os.getenv(settings["model"], settings["default_model"]),
+        }
+        for name, settings in PROVIDERS.items()
+        if _provider_is_available(name)
+    }
+    return jsonify(providers=providers)
+
+
+@app.post("/api/test-key")
+def test_api_key():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(error="Verstuur providerinstellingen als JSON."), 400
+
+    provider = payload.get("provider")
+    api_key = payload.get("api_key", "")
+    base_url = payload.get("base_url")
+    model = payload.get("model")
+    if not isinstance(provider, str) or not _provider_is_available(provider):
+        return jsonify(error="Kies een ondersteunde AI-provider."), 400
+    if not isinstance(api_key, str):
+        return jsonify(error="De API-key moet tekst zijn."), 400
+    if not isinstance(base_url, str) or not base_url.strip():
+        return jsonify(error="Vul een API-basis-URL in."), 400
+    if not isinstance(model, str) or not model.strip():
+        return jsonify(error="Vul een modelnaam of Azure-deploymentnaam in."), 400
+    if not api_key.strip() and provider != "Ollama (lokaal)":
+        return jsonify(error="Vul een API-key in."), 400
+
+    try:
+        validate_api_base_url(base_url, provider)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+    try:
+        client = OpenAI(
+            api_key=api_key.strip() or "ollama",
+            base_url=base_url.strip().rstrip("/"),
+            timeout=30.0,
+        )
+        client.chat.completions.create(
+            model=model.strip(),
+            messages=[{"role": "user", "content": "Reply with OK."}],
+            max_tokens=1,
+        )
+    except OpenAIError:
+        return jsonify(
+            error="API-key of model kon niet worden gevalideerd. Controleer de instellingen."
+        ), 422
+    return jsonify(valid=True)
+
+
 @app.post("/api/process")
 def process_upload():
     upload = request.files.get("file")
@@ -96,14 +206,14 @@ def process_upload():
         return jsonify(error="Alleen .xlsx-bestanden worden ondersteund."), 400
 
     provider = request.form.get("provider", "")
-    if provider not in PROVIDERS:
+    if not _provider_is_available(provider):
         return jsonify(error="Kies een ondersteunde AI-provider."), 400
 
+    api_key = request.form.get("api_key", "")
     try:
         context_rows = parse_context_rows(request.form.get("context_rows", "3"))
         base_url = request.form.get("base_url", "").strip()
         model = request.form.get("model", "").strip()
-        api_key = request.form.get("api_key", "")
 
         source = io.BytesIO(upload.read())
         frame = load_source_dataframe(source)
@@ -163,15 +273,31 @@ def process_upload():
             macro_code=macro_code,
             macro_instructions=MACRO_IMPORT_STEPS,
             download_url=url_for("download_result", result_id=result_id),
+            download_absolute_url=url_for(
+                "download_result", result_id=result_id, _external=True
+            ),
             macro_download_url=url_for(
                 "download_result", result_id=result_id, artifact="macro"
+            ),
+            macro_download_absolute_url=url_for(
+                "download_result",
+                result_id=result_id,
+                artifact="macro",
+                _external=True,
             ),
             filename=download_name,
             macro_filename=macro_name,
         )
     except (ValueError, BadZipFile, InvalidFileException, OpenAIError) as exc:
-        logger.info("Excelverwerking mislukt: %s", exc)
-        return jsonify(error=str(exc)), 422
+        if isinstance(exc, OpenAIError):
+            safe_error = (
+                "De AI-provider kon de verwerking niet voltooien. "
+                "Controleer de providerinstellingen en probeer het opnieuw."
+            )
+        else:
+            safe_error = _redact_api_key(str(exc), api_key)
+        logger.info("Excelverwerking mislukt (%s)", type(exc).__name__)
+        return jsonify(error=safe_error), 422
 
 
 @app.get("/api/download/<result_id>")

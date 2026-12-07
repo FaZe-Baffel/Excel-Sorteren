@@ -11,7 +11,7 @@ Native Windows-app in Python/CustomTkinter om `.xlsx`-bestanden volgens een vast
 
    ```powershell
    py -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   .\.venv\Scripts\python.exe -m pip install -r requirements-desktop.txt
    .\.venv\Scripts\python.exe main.py
    ```
 
@@ -26,6 +26,12 @@ Dezelfde Excel-verwerking is ook beschikbaar via een browserinterface. Start de 
 ```
 
 Open daarna `http://127.0.0.1:8000`. Upload een `.xlsx`-bestand, kies een provider en start de verwerking. De verwerkte `.xlsx`, de preview, de datatransformatiefunctie en een AI-gegenereerde `.bas`-module voor **VoegNieuwBedrijfToe** en **RegistreerContactmoment** verschijnen in de browser. De AI krijgt voor het genereren van de VBA alleen de vaste werkbladschema's; de VBA wordt nooit op de server uitgevoerd. De interface toont de module en importstappen en biedt beide bestanden apart aan. Controleer VBA-code altijd zelf voordat je deze importeert of inschakelt.
+
+### Losgekoppelde frontend en cloud-deployment
+
+De Flask-backend biedt `GET /api/providers`, `POST /api/test-key` en `POST /api/process`. De providerlijst retourneert alleen de ingestelde URL en modelnaam, nooit sleutels uit `.env`. Een losse frontend stuurt de API-key van de gebruiker in de JSON-body van `/api/test-key` en als `api_key`-form-field van `/api/process`; de backend bewaart deze niet. Verwerkte downloads blijven tijdelijk in het geheugen beschikbaar.
+
+Installeer voor alleen de webserver `requirements.txt` en start lokaal met `python web_app.py`, of bouw de meegeleverde Docker-image met `docker build -t excel-sorteren .`. Stel `CORS_ALLOW_ORIGINS` in op een komma-gescheiden lijst van exacte frontend-origins; de standaard `*` staat alle origins toe. `CLOUD_MODE=true` verbergt en weigert de lokale Ollama-provider. Voor publieke deployment: gebruik HTTPS en toegangsbeveiliging via een vertrouwde reverse proxy. Stel `PROXY_FIX_HOPS` in op het aantal vertrouwde proxies dat `X-Forwarded-*`-headers toevoegt; gebruik `0` als die headers niet van een vertrouwde proxy komen. Gunicorn draait met één worker omdat tijdelijke downloadbestanden in procesgeheugen worden bewaard.
 
 ### VBA-module handmatig toevoegen
 

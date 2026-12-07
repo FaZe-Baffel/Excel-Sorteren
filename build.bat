@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\pyinstaller.exe" (
-    echo Fout: .venv ontbreekt. Maak eerst de omgeving aan met Python en installeer requirements.txt.
+    echo Fout: .venv ontbreekt of PyInstaller is niet geinstalleerd. Installeer requirements-desktop.txt in je omgeving.
     exit /b 1
 )
 
