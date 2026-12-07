@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Excel Sorteren</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: var(--app-font-heading, Inter, ui-sans-serif, system-ui, sans-serif);
+      color: var(--app-text, var(--figma-color-text, #17233b));
+      background: var(--app-bg, var(--figma-color-bg, #f5f7fb));
+      --app-bg: #f5f7fb;
+      --app-surface: #fff;
+      --app-text: #17233b;
+      --app-muted: #64748b;
+      --app-primary: #315efb;
+      --app-border: #e2e8f0;
+      --app-radius: 12px;
+      --app-font-heading: Inter, ui-sans-serif, system-ui, sans-serif;
+      --figma-fallback-text: #17233b;
+      font-size: 13px;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 290px; background: var(--app-bg); color: var(--app-text); }
+    main { padding: 18px; }
+    header { margin: 2px 0 16px; }
+    .eyebrow { color: var(--app-primary); font-size: 10px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+    h1 { margin: 5px 0 4px; font-size: 23px; letter-spacing: -.04em; }
+    .intro, .hint, .privacy, .footnote { color: var(--app-muted); line-height: 1.5; }
+    .intro { margin: 0; font-size: 12px; }
+    .card { margin-top: 12px; padding: 15px; border: 1px solid var(--app-border); border-radius: var(--app-radius); background: var(--app-surface); }
+    h2 { margin: 0 0 12px; font-size: 14px; }
+    label { display: block; margin: 10px 0 5px; font-size: 11px; font-weight: 650; }
+    input, select, button { width: 100%; min-height: 36px; border: 1px solid var(--app-border); border-radius: 7px; background: var(--app-surface); color: var(--app-text); font: inherit; }
+    input, select { padding: 7px 9px; }
+    input[type="file"] { padding: 5px; }
+    input[type="file"]::file-selector-button { margin-right: 8px; padding: 5px 7px; border: 0; border-radius: 5px; background: color-mix(in srgb, var(--app-primary) 12%, var(--app-surface)); color: var(--app-primary); font-weight: 650; }
+    input:focus, select:focus, button:focus-visible, summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--app-primary) 55%, transparent); outline-offset: 1px; }
+    button { padding: 7px 10px; font-weight: 650; cursor: pointer; }
+    button:hover { border-color: var(--app-primary); }
+    button:disabled { opacity: .6; cursor: wait; }
+    .primary { border-color: var(--app-primary); background: var(--app-primary); color: #fff; }
+    .primary:hover { filter: brightness(.94); }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    .hint { margin: 5px 0 0; font-size: 10px; }
+    .privacy { margin: 12px 0; padding: 9px; border: 1px solid var(--app-border); border-radius: 7px; font-size: 10px; }
+    .status { min-height: 20px; margin: 9px 0 0; color: var(--app-muted); font-size: 11px; }
+    .error { color: #b42318; }
+    .result { margin-top: 14px; }
+    .download { display: inline-flex; min-height: 35px; align-items: center; justify-content: center; margin: 4px 4px 0 0; padding: 7px 9px; border: 1px solid var(--app-border); border-radius: 7px; color: var(--app-primary); font-weight: 650; text-decoration: none; }
+    .preview, pre { max-height: 210px; margin: 8px 0 0; padding: 10px; overflow: auto; border: 1px solid var(--app-border); border-radius: 7px; background: color-mix(in srgb, var(--app-bg) 70%, var(--app-surface)); color: var(--app-text); font: 10px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    details { margin-top: 10px; }
+    summary { color: var(--app-primary); font-size: 11px; font-weight: 650; cursor: pointer; }
+    ol { padding-left: 18px; color: var(--app-muted); font-size: 10px; line-height: 1.55; }
+    .footnote { font-size: 10px; }
+    .theme-meta { margin-top: 6px; color: var(--app-muted); font-size: 10px; }
+    [hidden] { display: none !important; }
+    @media (prefers-color-scheme: dark) {
+      :root { color-scheme: dark; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="eyebrow">Figma plugin · Excel-verwerking</div>
+      <h1>Excel Sorteren</h1>
+      <p class="intro">Behoud de bestaande verwerking en probeer Figma-design-tokens direct uit op de plugininterface.</p>
+    </header>
+
+    <section class="card" aria-labelledby="theme-heading">
+      <h2 id="theme-heading">Design language</h2>
+      <label for="preset">Voorbeeldstijl</label>
+      <select id="preset">
+        <option value="studio">Studio</option>
+        <option value="warm">Warm editorial</option>
+        <option value="night">Night mode</option>
+      </select>
+      <div class="row">
+        <button id="refresh-variables" type="button">Laad Figma-variabelen</button>
+        <button id="create-variables" type="button">Maak voorbeeldtokens</button>
+      </div>
+      <label for="figma-theme">Variabelencollectie en mode</label>
+      <select id="figma-theme" disabled>
+        <option value="">Nog geen Figma-thema's geladen</option>
+      </select>
+      <button id="apply-figma-theme" type="button" disabled>Pas Figma-mode toe</button>
+      <p class="theme-meta">Tokens: app/background, app/surface, app/text, app/muted, app/primary, app/border, app/radius en app/font-heading.</p>
+      <p id="theme-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="settings-heading">
+      <h2 id="settings-heading">Bestand en AI-instellingen</h2>
+      <label for="file">Excel-bestand (.xlsx)</label>
+      <input id="file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+      <p class="hint">Maximaal 25 MB. Upload wordt tijdens verwerking op de backend ingelezen.</p>
+
+      <label for="provider">AI-provider</label>
+      <select id="provider">
+        <option>OpenAI</option>
+        <option>Azure OpenAI (EU)</option>
+        <option>Mistral EU</option>
+        <option>Ollama (lokaal)</option>
+      </select>
+
+      <div class="row">
+        <div>
+          <label for="model">Model / deployment</label>
+          <input id="model" autocomplete="off">
+        </div>
+        <div>
+          <label for="context-rows">Voorbeeldrijen (0–1000)</label>
+          <input id="context-rows" type="number" min="0" max="1000" value="3">
+        </div>
+      </div>
+      <label for="api-key">API-key</label>
+      <input id="api-key" type="password" autocomplete="new-password">
+      <label for="base-url">AI API-basis-URL</label>
+      <input id="base-url" type="url" autocomplete="url">
+      <label for="backend-url">Verwerkingsserver</label>
+      <input id="backend-url" type="url" value="http://localhost:8000">
+      <p class="hint">De backend moet bereikbaar zijn vanuit Figma. Gebruik HTTPS voor een externe server.</p>
+
+      <div class="privacy"><strong>Privacy:</strong> kolomnamen en maximaal het ingestelde aantal voorbeeldrijen gaan naar de gekozen AI-provider. Voor VBA gebruikt de AI alleen vaste schema's. De server voert de gegenereerde VBA niet uit.</div>
+      <button id="process" class="primary" type="button">Verwerk Excel</button>
+      <p id="status" class="status" role="status" aria-live="polite">Klaar om te starten</p>
+      <p id="error" class="status error" role="alert" hidden></p>
+    </section>
+
+    <section id="result" class="card result" hidden>
+      <h2>Resultaat</h2>
+      <a id="download-xlsx" class="download" href="#" hidden>Download verwerkte .xlsx</a>
+      <a id="download-bas" class="download" href="#" hidden>Download VBA-module (.bas)</a>
+      <pre id="preview" class="preview"></pre>
+      <details>
+        <summary>Bekijk datatransformatiefunctie</summary>
+        <pre id="transform-code"></pre>
+      </details>
+      <details>
+        <summary>Bekijk AI-gegenereerde VBA-code</summary>
+        <pre id="macro-code"></pre>
+      </details>
+      <details>
+        <summary>Stappen om de macro's in Excel in te voegen</summary>
+        <ol id="macro-instructions"></ol>
+      </details>
+      <p class="footnote">Controleer VBA-code en test op een kopie. Macro's werken in Excel-desktop, niet in Figma of Excel voor het web.</p>
+    </section>
+  </main>
+
+  <script>
+    const presets = {
+      studio: {
+        "--app-bg": "#f5f7fb",
+        "--app-surface": "#ffffff",
+        "--app-text": "#17233b",
+        "--app-muted": "#64748b",
+        "--app-primary": "#315efb",
+        "--app-border": "#e2e8f0",
+        "--app-radius": "12px",
+        "--app-font-heading": "Inter, ui-sans-serif, system-ui, sans-serif"
+      },
+      warm: {
+        "--app-bg": "#f6f0e7",
+        "--app-surface": "#fffdf7",
+        "--app-text": "#322b28",
+        "--app-muted": "#786b62",
+        "--app-primary": "#b85d3f",
+        "--app-border": "#e3d6c6",
+        "--app-radius": "10px",
+        "--app-font-heading": "Georgia, serif"
+      },
+      night: {
+        "--app-bg": "#151923",
+        "--app-surface": "#202634",
+        "--app-text": "#f2f4f8",
+        "--app-muted": "#a9b2c4",
+        "--app-primary": "#91a8ff",
+        "--app-border": "#384154",
+        "--app-radius": "12px",
+        "--app-font-heading": "Inter, ui-sans-serif, system-ui, sans-serif"
+      }
+    };
+    const presetField = document.getElementById("preset");
+    const providerField = document.getElementById("provider");
+    const themeField = document.getElementById("figma-theme");
+    const themeStatus = document.getElementById("theme-status");
+    const status = document.getElementById("status");
+    const errorBox = document.getElementById("error");
+    const processButton = document.getElementById("process");
+    let figmaThemes = [];
+    let downloads = {};
+
+    function applyTokens(tokens) {
+      for (const [name, value] of Object.entries(tokens)) {
+        document.documentElement.style.setProperty(name, value);
+      }
+    }
+
+    function applyPreset(name) {
+      applyTokens(presets[name] || presets.studio);
+    }
+
+    function sendToPlugin(message) {
+      parent.postMessage({ pluginMessage: message }, "*");
+    }
+
+    function updateProviderDefaults() {
+      const defaults = {
+        "OpenAI": ["https://generativelanguage.googleapis.com/v1beta/openai/", "gpt-4o-mini"],
+        "Azure OpenAI (EU)": ["", ""],
+        "Mistral EU": ["https://api.mistral.ai/v1", "codestral-latest"],
+        "Ollama (lokaal)": ["http://localhost:11434/v1", "qwen2.5-coder:7b"]
+      };
+      const [url, model] = defaults[providerField.value];
+      document.getElementById("base-url").value = url;
+      document.getElementById("model").value = model;
+      document.getElementById("api-key").value = "";
+      document.getElementById("api-key").required = providerField.value !== "Ollama (lokaal)";
+    }
+
+    function renderFigmaThemes(themes) {
+      figmaThemes = themes;
+      themeField.replaceChildren();
+      const options = [];
+      themes.forEach((collection) => {
+        collection.modes.forEach((mode) => {
+          options.push({
+            key: `${collection.collectionId}|${mode.id}`,
+            label: `${collection.collectionName} · ${mode.name}`
+          });
+        });
+      });
+      if (options.length === 0) {
+        themeField.add(new Option("Geen app/*-variabelen gevonden", ""));
+        themeField.disabled = true;
+        document.getElementById("apply-figma-theme").disabled = true;
+        themeStatus.textContent = "Maak eerst tokens of gebruik de Studio/Warm/Night-voorbeelden.";
+        return;
+      }
+      for (const option of options) {
+        themeField.add(new Option(option.label, option.key));
+      }
+      themeField.disabled = false;
+      document.getElementById("apply-figma-theme").disabled = false;
+      themeStatus.textContent = `${options.length} Figma-mode(s) gevonden.`;
+    }
+
+    function applySelectedFigmaTheme() {
+      const [collectionId, modeId] = themeField.value.split("|");
+      const collection = figmaThemes.find((item) => item.collectionId === collectionId);
+      const mode = collection && collection.modes.find((item) => item.id === modeId);
+      if (!mode) return;
+      applyTokens(mode.tokens);
+      themeStatus.textContent = `Toegepast: ${collection.collectionName} · ${mode.name}`;
+    }
+
+    function createDownloadLink(elementId, bytes, filename, mimeType) {
+      const link = document.getElementById(elementId);
+      if (downloads[elementId]) URL.revokeObjectURL(downloads[elementId]);
+      const blob = new Blob([bytes], { type: mimeType });
+      downloads[elementId] = URL.createObjectURL(blob);
+      link.href = downloads[elementId];
+      link.download = filename;
+      link.hidden = false;
+    }
+
+    presetField.addEventListener("change", () => applyPreset(presetField.value));
+    providerField.addEventListener("change", updateProviderDefaults);
+    document.getElementById("refresh-variables").addEventListener("click", () => {
+      themeStatus.textContent = "Figma-variabelen laden...";
+      sendToPlugin({ type: "list-figma-themes" });
+    });
+    document.getElementById("create-variables").addEventListener("click", () => {
+      themeStatus.textContent = "Voorbeeldvariabelen aanmaken in dit Figma-bestand...";
+      sendToPlugin({ type: "create-example-themes" });
+    });
+    document.getElementById("apply-figma-theme").addEventListener("click", applySelectedFigmaTheme);
+
+    processButton.addEventListener("click", async () => {
+      const file = document.getElementById("file").files[0];
+      if (!file) {
+        errorBox.textContent = "Kies eerst een .xlsx-bestand.";
+        errorBox.hidden = false;
+        return;
+      }
+      const contextRows = document.getElementById("context-rows").value;
+      if (!window.confirm(
+        `Er worden maximaal de kolomnamen en ${contextRows} voorbeeldrij(en) naar ${providerField.value} verzonden. De macro's worden niet op de server uitgevoerd. Doorgaan?`
+      )) return;
+
+      processButton.disabled = true;
+      errorBox.hidden = true;
+      document.getElementById("result").hidden = true;
+      status.textContent = "Excel wordt verwerkt. Dit kan enkele minuten duren...";
+      try {
+        const fileBytes = new Uint8Array(await file.arrayBuffer());
+        sendToPlugin({
+          type: "process-workbook",
+          backendUrl: document.getElementById("backend-url").value,
+          provider: providerField.value,
+          apiKey: document.getElementById("api-key").value,
+          baseUrl: document.getElementById("base-url").value,
+          model: document.getElementById("model").value,
+          contextRows,
+          fileName: file.name,
+          fileBytes
+        });
+      } catch (error) {
+        processButton.disabled = false;
+        errorBox.textContent = error.message || "Het bestand kon niet worden gelezen.";
+        errorBox.hidden = false;
+        status.textContent = "Verwerking mislukt.";
+      }
+    });
+
+    window.onmessage = (event) => {
+      const message = event.data && event.data.pluginMessage;
+      if (!message) return;
+      if (message.type === "figma-themes") {
+        renderFigmaThemes(message.themes || []);
+        if (message.created) {
+          themeStatus.textContent = "Voorbeeldtokens zijn aangemaakt. Je kunt hun waarden nu in Figma aanpassen.";
+        }
+      } else if (message.type === "process-result") {
+        const payload = message.payload;
+        document.getElementById("preview").textContent = payload.preview;
+        document.getElementById("transform-code").textContent = payload.code;
+        document.getElementById("macro-code").textContent = payload.macro_code;
+        const instructions = document.getElementById("macro-instructions");
+        instructions.replaceChildren(...payload.macro_instructions.map((text) => {
+          const item = document.createElement("li");
+          item.textContent = text;
+          return item;
+        }));
+        createDownloadLink(
+          "download-xlsx",
+          message.workbookBytes,
+          payload.filename,
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        createDownloadLink(
+          "download-bas",
+          message.macroBytes,
+          payload.macro_filename,
+          "text/plain;charset=us-ascii"
+        );
+        document.getElementById("result").hidden = false;
+        status.textContent = "Verwerking voltooid.";
+        processButton.disabled = false;
+      } else if (message.type === "error") {
+        if (message.requestType === "list-figma-themes" || message.requestType === "create-example-themes") {
+          themeStatus.textContent = message.message;
+        } else {
+          errorBox.textContent = message.message;
+          errorBox.hidden = false;
+          status.textContent = "Verwerking mislukt.";
+          processButton.disabled = false;
+        }
+      }
+    };
+
+    applyPreset("studio");
+    updateProviderDefaults();
+    sendToPlugin({ type: "list-figma-themes" });
+  </script>
+</body>
+</html>

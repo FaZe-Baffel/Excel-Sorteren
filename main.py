@@ -12,7 +12,6 @@ import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import customtkinter as ctk
 import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
@@ -24,7 +23,14 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from openpyxl.workbook.defined_name import DefinedName
-from tkinter import filedialog, messagebox
+
+try:
+    import customtkinter as ctk
+    from tkinter import filedialog, messagebox
+except ImportError:
+    ctk = None
+    filedialog = None
+    messagebox = None
 
 
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -886,6 +892,72 @@ def extract_python_code(response_text):
     code = fenced.group(1).strip() if fenced else text
     if not code:
         raise ValueError("Het model gaf geen code terug.")
+    return code
+
+
+def extract_vba_code(response_text):
+    text = response_text.strip()
+    fenced = re.search(
+        r"```(?:vba|vb|visual basic)?\s*(.*?)\s*```",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    code = fenced.group(1).strip() if fenced else text
+    if not code:
+        raise ValueError("Het model gaf geen VBA-code terug.")
+    return code
+
+
+def validate_vba_module(code):
+    required_procedures = {
+        "voegnieuwbedrijftoe",
+        "registreercontactmoment",
+    }
+    procedure_names = re.findall(
+        r"(?im)^\s*(?:(?:Public|Private|Friend)\s+)?"
+        r"(?:Sub|Function)\s+([A-Za-z_]\w*)\s*\(",
+        code,
+    )
+    procedure_parameters = re.findall(
+        r"(?im)^\s*(?:(?:Public|Private|Friend)\s+)?"
+        r"(?:Sub|Function)\s+[A-Za-z_]\w*\s*\(([^)]*)\)",
+        code,
+    )
+    if (
+        len(procedure_names) != len(required_procedures)
+        or {name.casefold() for name in procedure_names} != required_procedures
+    ):
+        raise ValueError(
+            "De VBA-uitvoer moet precies VoegNieuwBedrijfToe en "
+            "RegistreerContactmoment bevatten."
+        )
+    if len(procedure_parameters) != len(required_procedures) or any(
+        parameters.strip() for parameters in procedure_parameters
+    ):
+        raise ValueError("De macro's mogen geen invoerargumenten hebben.")
+    if not re.search(r"(?im)^\s*Option\s+Explicit\s*$", code):
+        raise ValueError("De VBA-uitvoer moet Option Explicit bevatten.")
+    if len(re.findall(r"(?im)^\s*End\s+Sub\s*$", code)) != len(required_procedures):
+        raise ValueError("De VBA-uitvoer bevat onvolledige macro's.")
+    if not code.isascii() or len(code) > 30000:
+        raise ValueError("De VBA-uitvoer moet ASCII-code zijn van maximaal 30.000 tekens.")
+    if re.search(r"(?im)^\s*Attribute\s+VB_Name\b", code):
+        raise ValueError("De AI mag geen eigen VB_Name-attribuut toevoegen.")
+
+    forbidden_constructs = re.compile(
+        r"\b(?:Shell|CreateObject|GetObject|Declare|Open|Kill|MkDir|RmDir|"
+        r"FileSystemObject|WinHttp|XMLHTTP|URLDownloadToFile|WScript|"
+        r"CallByName|ExecuteExcel4Macro|MacScript|SendKeys|Environ)\b|"
+        r"\bApplication\s*\.\s*Run\b|"
+        r"\bOn\s+Error\s+Resume\s+Next\b|"
+        r"\b(?:Workbook_Open|Auto_Open)\b",
+        re.IGNORECASE,
+    )
+    if forbidden_constructs.search(code):
+        raise ValueError(
+            "De VBA-uitvoer bevat een niet-toegestane macro-, bestand- of "
+            "systeemconstructie."
+        )
     return code
 
 
@@ -2213,6 +2285,12 @@ def request_transform(
         "Lees bronkolommen veilig met `df.get`; gebruik voor "
         "selecties van meerdere kolommen altijd `reindex(columns=...)` zodat "
         "ontbrekende bronkolommen als lege kolommen worden behandeld, niet als fout. "
+        "Let bij het toewijzen van DataFrame-kolomnamen strikt op het aantal kolommen: "
+        "voer nooit `frame.columns = kolommenlijst` uit tenzij beide lengtes exact gelijk "
+        "zijn. Maak DataFrames bij voorkeur met een dictionary van benoemde kolommen. "
+        "Als een doelkolom ontbreekt, laat die weg; de app vult ontbrekende doelkolommen "
+        "veilig aan. Gebruik geen DataFrame met minder waarden en wijs daar achteraf een "
+        "langere lijst kolomnamen aan toe. "
         "nieuwe velden waar nodig de expliciete standaardwaarden Status='Actief' en "
         "Land='Nederland'. Vul overige ontbrekende gegevens met lege waarden en verzin "
         "geen brondata. Retourneer `tables` vanuit de functie. Geen markdown, comments "
@@ -2246,18 +2324,28 @@ def request_transform(
             tables = execute_extraction_code(frame, code)
         except ValueError as exc:
             last_error = exc
+            retry_guidance = (
+                "Fix ONLY the reported problem. Same constraints: one "
+                "function extract_tables(df), no imports, no module-level "
+                "code, no try/except is still banned (unless you changed "
+                "that in step 3), return the same dictionary of six DataFrames."
+            )
+            if "Length mismatch" in str(exc) and ".columns" in code:
+                retry_guidance += (
+                    " The DataFrame.columns assignment has a length mismatch. "
+                    "Do not pad or truncate data and do not assign a longer "
+                    "columns list. Build the DataFrame with a dictionary whose "
+                    "keys are the actual target column names, or keep the "
+                    "existing meaningful column names and omit missing target "
+                    "columns so the app can fill them. Ensure each row value "
+                    "matches its named field; then verify the number of fields."
+                )
             messages.extend(
                 [
                     {"role": "assistant", "content": code},
                     {
                         "role": "user",
-                        "content": (
-                            f"{exc}\n\n"
-                            "Fix ONLY the reported problem. Same constraints: one "
-                            "function extract_tables(df), no imports, no module-level "
-                            "code, no try/except is still banned (unless you changed "
-                            "that in step 3), return the same dictionary of six DataFrames."
-                        ),
+                        "content": f"{exc}\n\n{retry_guidance}",
                     },
                 ]
             )
@@ -2267,11 +2355,92 @@ def request_transform(
         break
 
     if best_tables is None:
+        remediation = ""
+        if (
+            last_error is not None
+            and "Length mismatch" in str(last_error)
+            and ".columns" in str(last_error)
+        ):
+            remediation = (
+                " Controleer dat elke DataFrame evenveel kolommen heeft als de "
+                "toegewezen kolomnamen. Gebruik benoemde kolommen en laat "
+                "ontbrekende doelkolommen weg; de app vult die zelf aan."
+            )
         raise ValueError(
             f"De AI-code bleef ongeldig na {MAX_EXTRACTION_ATTEMPTS} pogingen: "
-            f"{last_error}"
+            f"{last_error}.{remediation}"
         ) from last_error
     return build_workbook(best_tables), best_code
+
+
+def request_vba_module(
+    api_key,
+    base_url,
+    model,
+    provider="OpenAI",
+):
+    validate_api_base_url(base_url, provider)
+    if not api_key.strip() and provider != "Ollama (lokaal)":
+        raise ValueError("Vul een API-key in of configureer deze in .env.")
+    if not model.strip():
+        raise ValueError("Vul een modelnaam of Azure-deploymentnaam in.")
+
+    client = OpenAI(
+        api_key=api_key.strip() or "ollama",
+        base_url=base_url.strip().rstrip("/"),
+        timeout=600.0,
+    )
+    company_columns = ", ".join(TABLE_SCHEMAS["Bedrijven"]["input_columns"])
+    contact_columns = ", ".join(
+        TABLE_SCHEMAS["Contactmomenten"]["input_columns"]
+    )
+    system_message = (
+        "Produce one standard VBA module as plain VBA source only. Define exactly "
+        "two public macros: VoegNieuwBedrijfToe and RegistreerContactmoment. "
+        "This code is for human review and later manual import; it will never be "
+        "executed by the web server. The first macro reads the form sheet "
+        "'Voeg een nieuw bedrijf toe', cells B5 onward, and adds a row to the "
+        "Excel table 'tblBedrijven' on sheet 'Bedrijven'. The company name is "
+        "required in B6. Map these fields in this exact order: "
+        f"{company_columns}. After adding a row, recalculate and clear the used "
+        "form cells. The second macro reads the form sheet 'Registreer "
+        "contactmoment', cells B5 onward, and adds a row to table 'tblContact' "
+        "on sheet 'Contactmomenten'. Date in B5 and client number in B6 are "
+        "required. Map these fields in this exact order: "
+        f"{contact_columns}. After adding a row, recalculate and clear the used "
+        "form cells. Handle a blank placeholder table row safely. Use only "
+        "ordinary worksheet, ListObject, and MsgBox operations. Include "
+        "Option Explicit. Do not define event handlers, auto-run procedures, "
+        "extra public routines, or module-level executable code. Do not use "
+        "file, network, shell, process, registry, API, or dynamic-code features. "
+        "Use ASCII characters only. Do not include an Attribute VB_Name line, "
+        "markdown fences, comments, or explanations."
+    )
+    content = _stream_generated_code(
+        client,
+        model.strip(),
+        [
+            {"role": "system", "content": system_message},
+            {
+                "role": "user",
+                "content": (
+                    "Generate the two macros for the fixed workbook schema "
+                    "described in the system message. Do not request or infer "
+                    "any workbook data."
+                ),
+            },
+        ],
+        provider,
+        max_tokens=MAX_GENERATED_OUTPUT_TOKENS,
+    )
+    if not content:
+        raise ValueError("De AI-provider heeft geen VBA-code teruggegeven.")
+    code = validate_vba_module(extract_vba_code(content))
+    return (
+        'Attribute VB_Name = "ExcelSorterenAutomatisering"\r\n'
+        + code.replace("\r\n", "\n").replace("\n", "\r\n")
+        + "\r\n"
+    )
 
 
 def _clean_source_value(value):
@@ -2362,8 +2531,13 @@ def load_source_dataframe(source_path):
     return pd.DataFrame(rows, columns=headers)
 
 
-class ExcelSorterenApp(ctk.CTk):
+class ExcelSorterenApp(ctk.CTk if ctk is not None else object):
     def __init__(self):
+        if ctk is None:
+            raise RuntimeError(
+                "De desktopinterface vereist CustomTkinter en tkinter. "
+                "Start de webinterface met 'python web_app.py'."
+            )
         super().__init__()
         self.title("Excel Sorteren - AI-assistent")
         self.geometry("900x800")

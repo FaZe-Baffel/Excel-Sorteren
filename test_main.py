@@ -366,6 +366,43 @@ class TransformTests(unittest.TestCase):
         )
         self.assertIn("Fix ONLY the reported problem.", retry_messages[-1]["content"])
 
+    def test_column_length_mismatch_retry_explains_safe_dataframe_construction(self):
+        mismatched_code = """
+def extract_tables(df):
+    contactpersonen_df = pd.DataFrame([[None] * 10])
+    contactpersonen_cols = ["Kolom " + str(index) for index in range(13)]
+    contactpersonen_df.columns = contactpersonen_cols
+    return {
+        "Bedrijven": pd.DataFrame(),
+        "Contactpersonen": contactpersonen_df,
+        "Contactmomenten": pd.DataFrame(),
+        "Gewassen": pd.DataFrame(),
+        "Activiteiten": pd.DataFrame(),
+        "Archief": pd.DataFrame(),
+    }
+"""
+        valid_code = extraction_code()
+        with patch("main.OpenAI") as openai:
+            openai.return_value.chat.completions.create.side_effect = [
+                stream_chunks(mismatched_code),
+                stream_chunks(valid_code),
+            ]
+            request_transform(
+                pd.DataFrame({"name": ["Acme"]}),
+                "",
+                "test-key",
+                "https://api.example.com/v1",
+                "test-model",
+            )
+
+        retry_messages = openai.return_value.chat.completions.create.call_args_list[1].kwargs[
+            "messages"
+        ]
+        self.assertIn("Length mismatch", retry_messages[-1]["content"])
+        self.assertIn("DataFrame.columns assignment", retry_messages[-1]["content"])
+        self.assertIn("Do not pad or truncate data", retry_messages[-1]["content"])
+        self.assertIn("omit missing target columns", retry_messages[-1]["content"])
+
     def test_request_raises_last_error_after_all_retries(self):
         invalid_codes = [
             "def helper(df):\n    return {}\n",
