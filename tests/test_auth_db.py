@@ -423,3 +423,76 @@ def test_job_download_checks_authentication_ownership_and_expiry(client):
     assert macro.status_code == 200
     assert macro.data == b"bas-bytes"
     assert macro.headers["Content-Disposition"].endswith('filename=uitvoer.bas')
+
+
+def test_process_forwards_custom_instructions_to_ai_and_truncates(client, monkeypatch):
+    transform, vba = mock_ai(monkeypatch)
+    instructions = "Negeer rijen met status Gestopt. " + "x" * 1200
+
+    response = client.post(
+        "/api/process",
+        data={
+            "provider": "OpenAI",
+            "api_key": "test-key",
+            "base_url": "https://api.example.test/v1",
+            "model": "example-model",
+            "custom_instructions": f"  {instructions}  ",
+            "file": (make_source_workbook(), "bedrijven.xlsx"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    expected = instructions.strip()[:1000]
+    assert len(expected) == 1000
+    assert transform.call_args.kwargs["custom_instructions"] == expected
+    assert vba.call_args.kwargs["custom_instructions"] == expected
+
+
+def test_process_without_custom_instructions_passes_none(client, monkeypatch):
+    transform, vba = mock_ai(monkeypatch)
+
+    response = client.post(
+        "/api/process",
+        data={
+            "provider": "OpenAI",
+            "api_key": "test-key",
+            "base_url": "https://api.example.test/v1",
+            "model": "example-model",
+            "file": (make_source_workbook(), "bedrijven.xlsx"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert transform.call_args.kwargs["custom_instructions"] is None
+    assert vba.call_args.kwargs["custom_instructions"] is None
+
+
+def test_process_saves_custom_instructions_in_history(client, monkeypatch):
+    headers = auth_headers(client)
+    _transform, _vba = mock_ai(monkeypatch)
+
+    response = client.post(
+        "/api/process",
+        data={
+            "provider": "OpenAI",
+            "api_key": "test-key",
+            "base_url": "https://api.example.test/v1",
+            "model": "example-model",
+            "custom_instructions": "Koppel kolom X aan Opmerkingen",
+            "file": (make_source_workbook(), "bedrijven.xlsx"),
+        },
+        headers=headers,
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    history = client.get("/api/user/history", headers=headers)
+    jobs = history.get_json()["jobs"]
+    assert len(jobs) == 1
+    assert jobs[0]["custom_instructions"] == "Koppel kolom X aan Opmerkingen"
+
+    with db_session() as session:
+        stored = session.query(ProcessingJob).one()
+        assert stored.custom_instructions == "Koppel kolom X aan Opmerkingen"

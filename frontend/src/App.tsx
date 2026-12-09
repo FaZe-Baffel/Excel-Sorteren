@@ -8,6 +8,7 @@ import {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_CUSTOM_INSTRUCTIONS = 1000;
 
 type Provider = {
   name: string;
@@ -375,6 +376,7 @@ export default function App() {
   const [fileError, setFileError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [contextRows, setContextRows] = useState(3);
+  const [customInstructions, setCustomInstructions] = useState("");
   const [processing, setProcessing] = useState(false);
   const [processError, setProcessError] = useState("");
   const [statusIndex, setStatusIndex] = useState(0);
@@ -755,6 +757,9 @@ export default function App() {
     formData.append("base_url", baseUrl);
     formData.append("model", model);
     formData.append("context_rows", String(contextRows));
+    if (customInstructions.trim()) {
+      formData.append("custom_instructions", customInstructions.trim());
+    }
     try {
       const response = await fetch(`${API_BASE}/api/process`, {
         method: "POST",
@@ -1303,6 +1308,22 @@ export default function App() {
                     ))}
                   </select>
                 </label>
+              </div>
+              <div className="mt-4">
+                <Accordion title="Extra AI-instructies (optioneel)">
+                  <label className="field-label">
+                    <textarea
+                      value={customInstructions}
+                      maxLength={MAX_CUSTOM_INSTRUCTIONS}
+                      onChange={(event) => setCustomInstructions(event.target.value)}
+                      placeholder="Bijv. 'Negeer rijen met status Gestopt' of 'Koppel kolom X aan Opmerkingen'..."
+                      rows={4}
+                    />
+                    <span className="char-counter">
+                      {customInstructions.length}/{MAX_CUSTOM_INSTRUCTIONS}
+                    </span>
+                  </label>
+                </Accordion>
               </div>
               <Button onClick={processFile} disabled={!file} className="mt-6 w-full">
                 Verwerk bestand <ArrowRight />

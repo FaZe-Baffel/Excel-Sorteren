@@ -35,6 +35,8 @@ from sqlalchemy import (
     String,
     create_engine,
     desc,
+    inspect,
+    text,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -157,6 +159,7 @@ class ProcessingJob(Base):
     macro_filename = Column(String(255), nullable=False)
     provider = Column(String(100), nullable=False)
     model = Column(String(255), nullable=False)
+    custom_instructions = Column(String(1000), nullable=True)
     xlsx_data = Column(LargeBinary, nullable=False)
     bas_data = Column(LargeBinary, nullable=False)
     expires_at = Column(DateTime, nullable=False)
@@ -171,7 +174,24 @@ _db_ready = False
 def init_db():
     global _db_ready
     Base.metadata.create_all(engine)
+    _ensure_processing_job_columns()
     _db_ready = True
+
+
+def _ensure_processing_job_columns():
+    # Bestaande databases missen mogelijk kolommen die later zijn toegevoegd.
+    inspector = inspect(engine)
+    if "processing_jobs" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("processing_jobs")}
+    if "custom_instructions" not in columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE processing_jobs "
+                    "ADD COLUMN custom_instructions VARCHAR(1000)"
+                )
+            )
 
 
 def _ensure_db():
@@ -598,6 +618,7 @@ def _job_payload(job):
         "macro_filename": job.macro_filename,
         "provider": job.provider,
         "model": job.model,
+        "custom_instructions": job.custom_instructions,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "expires_at": job.expires_at.isoformat() if job.expires_at else None,
         "download_url": url_for("download_job", job_id=job.id, artifact="workbook"),
@@ -688,6 +709,7 @@ def process_upload():
     api_key = request.form.get("api_key", "")
     try:
         context_rows = parse_context_rows(request.form.get("context_rows", "3"))
+        custom_instructions = request.form.get("custom_instructions", "").strip()[:1000]
         base_url = request.form.get("base_url", "").strip()
         model = request.form.get("model", "").strip()
         if stored_config is not None:
@@ -708,12 +730,14 @@ def process_upload():
             model,
             provider=provider,
             context_rows=context_rows,
+            custom_instructions=custom_instructions or None,
         )
         macro_code = request_vba_module(
             api_key,
             base_url,
             model,
             provider=provider,
+            custom_instructions=custom_instructions or None,
         )
 
         output = io.BytesIO()
@@ -761,6 +785,7 @@ def process_upload():
                         macro_filename=macro_name[:255],
                         provider=provider,
                         model=model,
+                        custom_instructions=custom_instructions or None,
                         xlsx_data=output_bytes,
                         bas_data=macro_bytes,
                         expires_at=_utcnow() + timedelta(days=JOB_RETENTION_DAYS),

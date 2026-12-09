@@ -102,6 +102,7 @@ class WebAppTests(unittest.TestCase):
             "https://api.example.test/v1",
             "example-model",
             provider="OpenAI",
+            custom_instructions=None,
         )
 
         download = self.client.get(payload["download_url"])

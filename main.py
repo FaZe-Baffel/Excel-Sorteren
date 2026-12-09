@@ -2227,6 +2227,7 @@ def request_transform(
     provider="OpenAI",
     context_rows=3,
     progress_callback=None,
+    custom_instructions: str | None = None,
 ):
     validate_api_base_url(base_url, provider)
     context_rows = parse_context_rows(context_rows)
@@ -2296,6 +2297,12 @@ def request_transform(
         "geen brondata. Retourneer `tables` vanuit de functie. Geen markdown, comments "
         "of uitleg."
     )
+    if custom_instructions and custom_instructions.strip():
+        system_message += (
+            "\n\nAanvullende gebruikersinstructies (houd je nog steeds strikt aan "
+            "het vaste 6-tabbladen schema en de validatieregels):\n"
+            f"{custom_instructions.strip()}"
+        )
     user_message = (
         "Verwerk het bestand volgens de systeeminstructies. "
         f"Kolomnamen en maximaal de eerste {context_rows} voorbeeldrijen met "
@@ -2378,6 +2385,7 @@ def request_vba_module(
     base_url,
     model,
     provider="OpenAI",
+    custom_instructions: str | None = None,
 ):
     validate_api_base_url(base_url, provider)
     if not api_key.strip() and provider != "Ollama (lokaal)":
@@ -2416,6 +2424,12 @@ def request_vba_module(
         "Use ASCII characters only. Do not include an Attribute VB_Name line, "
         "markdown fences, comments, or explanations."
     )
+    if custom_instructions and custom_instructions.strip():
+        system_message += (
+            "\n\nAdditional user instructions (still strictly follow every rule "
+            "above, including the fixed two-macro structure and validation rules):\n"
+            f"{custom_instructions.strip()}"
+        )
     content = _stream_generated_code(
         client,
         model.strip(),
