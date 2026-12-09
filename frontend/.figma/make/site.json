@@ -1,0 +1,10 @@
+{
+  "description": "Turn messy Excel lists into organized CRM workbooks with macros using your chosen AI provider, then download the workbook and macro files.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

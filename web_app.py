@@ -16,7 +16,15 @@ from zipfile import BadZipFile
 
 import jwt
 from cryptography.fernet import Fernet, InvalidToken as FernetInvalidToken
-from flask import Flask, jsonify, render_template, request, send_file, url_for
+from flask import (
+    Flask,
+    jsonify,
+    render_template,
+    request,
+    send_file,
+    send_from_directory,
+    url_for,
+)
 from openai import OpenAI, OpenAIError
 from sqlalchemy import (
     Column,
@@ -30,7 +38,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
-from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.exceptions import NotFound, RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
@@ -64,6 +72,9 @@ app.wsgi_app = ProxyFix(
     x_port=proxy_hops,
     x_prefix=proxy_hops,
 )
+
+# Gebouwde React SPA (Vite build output, gekopieerd naar /app/static_frontend in Docker).
+FRONTEND_DIST_DIR = Path(__file__).resolve().parent / "static_frontend"
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger(__name__)
 
@@ -303,19 +314,32 @@ MACRO_IMPORT_STEPS = [
 
 @app.after_request
 def set_response_headers(response):
-    origin = request.headers.get("Origin")
-    allowed = os.getenv("CORS_ALLOW_ORIGINS", "*").strip()
-    if allowed == "*" and origin:
-        response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Vary"] = "Origin"
-    elif allowed:
-        response.headers["Access-Control-Allow-Origin"] = allowed
-
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data: blob:; "
+        "connect-src 'self' https://api.openai.com https://api.mistral.ai "
+        "https://*.openai.azure.com; "
+        "frame-ancestors 'self' https://www.figma.com https://figma.com"
+    )
+    allowed_origins = {
+        origin.strip()
+        for origin in os.getenv("CORS_ALLOW_ORIGINS", "*").split(",")
+        if origin.strip()
+    }
+    request_origin = request.headers.get("Origin")
+    if "*" in allowed_origins:
+        response.headers["Access-Control-Allow-Origin"] = "*"
+    elif request_origin in allowed_origins:
+        response.headers["Access-Control-Allow-Origin"] = request_origin
+        response.vary.add("Origin")
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
     return response
 
 
@@ -348,8 +372,7 @@ def _redact_api_key(message, api_key):
     return message
 
 
-@app.get("/")
-def index():
+def _render_legacy_index():
     return render_template(
         "index.html",
         providers=PROVIDERS,
@@ -361,6 +384,34 @@ def index():
             for name, settings in PROVIDERS.items()
         },
     )
+
+
+def _serve_spa_index():
+    index_html = FRONTEND_DIST_DIR / "index.html"
+    if index_html.is_file():
+        return send_file(index_html, mimetype="text/html")
+    return None
+
+
+@app.get("/")
+def index():
+    spa_response = _serve_spa_index()
+    if spa_response is not None:
+        return spa_response
+    return _render_legacy_index()
+
+
+@app.get("/<path:filename>")
+def serve_frontend_asset(filename):
+    if filename == "api" or filename.startswith("api/"):
+        return jsonify(error="Onbekend API-endpoint."), 404
+    try:
+        return send_from_directory(FRONTEND_DIST_DIR, filename)
+    except NotFound:
+        spa_response = _serve_spa_index()
+        if spa_response is not None:
+            return spa_response
+        return _render_legacy_index()
 
 
 def _prune_results(now):
