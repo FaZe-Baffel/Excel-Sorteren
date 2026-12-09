@@ -303,28 +303,19 @@ MACRO_IMPORT_STEPS = [
 
 @app.after_request
 def set_response_headers(response):
+    origin = request.headers.get("Origin")
+    allowed = os.getenv("CORS_ALLOW_ORIGINS", "*").strip()
+    if allowed == "*" and origin:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
+    elif allowed:
+        response.headers["Access-Control-Allow-Origin"] = allowed
+
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self' 'unsafe-inline'; connect-src 'self'; "
-        "img-src 'self' data:; "
-        "frame-ancestors 'self' https://www.figma.com https://figma.com"
-    )
-    allowed_origins = {
-        origin.strip()
-        for origin in os.getenv("CORS_ALLOW_ORIGINS", "*").split(",")
-        if origin.strip()
-    }
-    request_origin = request.headers.get("Origin")
-    if "*" in allowed_origins:
-        response.headers["Access-Control-Allow-Origin"] = "*"
-    elif request_origin in allowed_origins:
-        response.headers["Access-Control-Allow-Origin"] = request_origin
-        response.vary.add("Origin")
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
     return response
 
 
