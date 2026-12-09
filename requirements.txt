@@ -10,3 +10,4 @@ SQLAlchemy
 psycopg[binary]
 cryptography
 PyJWT
+Flask-Limiter

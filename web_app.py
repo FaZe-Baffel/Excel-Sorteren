@@ -40,7 +40,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
-from werkzeug.exceptions import NotFound, RequestEntityTooLarge
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from werkzeug.exceptions import NotFound
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
@@ -54,6 +56,7 @@ from main import (
     request_transform,
     request_vba_module,
     validate_api_base_url,
+    validate_public_api_base_url,
 )
 
 
@@ -65,6 +68,13 @@ results_lock = threading.Lock()
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True}
+app.config["RATELIMIT_ENABLED"] = os.getenv("RATELIMIT_ENABLED", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 proxy_hops = int(os.getenv("PROXY_FIX_HOPS", "1"))
 app.wsgi_app = ProxyFix(
     app.wsgi_app,
@@ -74,6 +84,28 @@ app.wsgi_app = ProxyFix(
     x_port=proxy_hops,
     x_prefix=proxy_hops,
 )
+
+# Rate limiting per IP-adres; in-memory storage standaard, overrulen via
+# RATELIMIT_STORAGE_URI (bijv. redis:// voor productie).
+limiter = Limiter(
+    key_func=get_remote_address,
+    app=app,
+    storage_uri=os.getenv("RATELIMIT_STORAGE_URI", "") or "memory://",
+)
+
+
+@limiter.request_filter
+def _exempt_preflight_requests():
+    # OPTIONS preflight-requests mogen nooit door de rate limiter worden geblokkeerd.
+    return request.method == "OPTIONS"
+
+
+@app.errorhandler(429)
+def handle_rate_limit_exceeded(_error):
+    return (
+        jsonify(error="Te veel verzoeken. Probeer het over een minuut opnieuw."),
+        429,
+    )
 
 # Gebouwde React SPA (Vite build output, gekopieerd naar /app/static_frontend in Docker).
 FRONTEND_DIST_DIR = Path(__file__).resolve().parent / "static_frontend"
@@ -107,7 +139,9 @@ if DATABASE_URL.startswith("sqlite"):
     _engine_kwargs["connect_args"] = {"check_same_thread": False}
     if ":memory:" in DATABASE_URL:
         _engine_kwargs["poolclass"] = StaticPool
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, **_engine_kwargs)
+engine = create_engine(
+    DATABASE_URL, **app.config["SQLALCHEMY_ENGINE_OPTIONS"], **_engine_kwargs
+)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 Base = declarative_base()
 
@@ -295,7 +329,12 @@ def _user_id_from_token():
     if not token:
         return None
     try:
-        payload = jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            _jwt_secret(),
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["exp"]},
+        )
     except jwt.PyJWTError:
         return None
     try:
@@ -337,6 +376,10 @@ def set_response_headers(response):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Strict-Transport-Security"] = (
+        "max-age=31536000; includeSubDomains"
+    )
+    response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline'; "
@@ -458,6 +501,7 @@ def list_providers():
 
 
 @app.post("/api/test-key")
+@limiter.limit("15 per minute")
 def test_api_key():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -480,6 +524,7 @@ def test_api_key():
 
     try:
         validate_api_base_url(base_url, provider)
+        validate_public_api_base_url(base_url)
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
 
@@ -514,6 +559,7 @@ def _user_payload(user):
 
 
 @app.post("/api/auth/register")
+@limiter.limit("10 per minute")
 def register():
     _ensure_db()
     payload = request.get_json(silent=True)
@@ -538,6 +584,7 @@ def register():
 
 
 @app.post("/api/auth/login")
+@limiter.limit("10 per minute")
 def login():
     _ensure_db()
     payload = request.get_json(silent=True)
@@ -666,12 +713,19 @@ def download_job(session, user, job_id):
 
 
 @app.post("/api/process")
+@limiter.limit("10 per minute")
+@limiter.limit("60 per hour")
 def process_upload():
     upload = request.files.get("file")
     if upload is None or not upload.filename:
         return jsonify(error="Kies eerst een .xlsx-bestand."), 400
     if Path(upload.filename).suffix.lower() != ".xlsx":
         return jsonify(error="Alleen .xlsx-bestanden worden ondersteund."), 400
+    upload_bytes = upload.read()
+    if len(upload_bytes) < 4 or upload_bytes[:4] != b"PK\x03\x04":
+        return jsonify(
+            error="Het bestand is geen geldige .xlsx (ZIP-inhoud ontbreekt)."
+        ), 400
 
     user_id = _user_id_from_token()
     stored_config = None
@@ -720,7 +774,13 @@ def process_upload():
             if not api_key.strip() and stored_config["api_key"]:
                 api_key = stored_config["api_key"]
 
-        source = io.BytesIO(upload.read())
+        if base_url:
+            try:
+                validate_public_api_base_url(base_url)
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
+
+        source = io.BytesIO(upload_bytes)
         frame = load_source_dataframe(source)
         workbook, generated_code = request_transform(
             frame,
@@ -778,6 +838,11 @@ def process_upload():
         if user_id is not None:
             try:
                 with db_session() as session:
+                    # Ruim verlopen jobs op zodat gevoelige data en bestanden
+                    # nooit langer dan de bewaartermijn in de database staan.
+                    session.query(ProcessingJob).filter(
+                        ProcessingJob.expires_at < _utcnow()
+                    ).delete(synchronize_session=False)
                     job = ProcessingJob(
                         user_id=user_id,
                         source_filename=(secure_filename(upload.filename) or upload.filename)[:255],
@@ -855,9 +920,9 @@ def download_result(result_id):
     )
 
 
-@app.errorhandler(RequestEntityTooLarge)
+@app.errorhandler(413)
 def handle_upload_too_large(_error):
-    return jsonify(error="Het bestand is groter dan de maximale uploadgrootte van 25 MB."), 413
+    return jsonify(error="Bestand is te groot (maximaal 25 MB)."), 413
 
 
 if __name__ == "__main__":

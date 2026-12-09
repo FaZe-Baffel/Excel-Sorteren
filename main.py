@@ -882,6 +882,44 @@ def validate_api_base_url(base_url, provider):
     )
 
 
+def validate_public_api_base_url(base_url):
+    """Strikte SSRF-bescherming voor door gebruikers opgegeven API-basis-URL's.
+
+    Alleen https:// is toegestaan. Lokale, interne en link-local bestemmingen
+    (localhost, 127.0.0.0/8, 10.x, 172.16.x, 192.168.x, 169.254.x, ::1, ...)
+    worden geblokkeerd, zodat de server geen verzoeken naar zichzelf of het
+    interne netwerk kan sturen.
+    """
+    parsed_url = urlsplit(base_url.strip())
+    if parsed_url.scheme.lower() != "https":
+        raise ValueError("Gebruik een https://-URL als API-basis-URL.")
+    hostname = (parsed_url.hostname or "").lower()
+    if not hostname or parsed_url.username or parsed_url.password:
+        raise ValueError("Vul een geldige API-basis-URL in, zonder inloggegevens.")
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        raise ValueError("Lokale hostnamen zijn niet toegestaan als API-basis-URL.")
+    ip = None
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        if hostname.isdigit():
+            try:
+                ip = ipaddress.ip_address(int(hostname))
+            except ValueError:
+                ip = None
+    if ip is not None and (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_reserved
+        or ip.is_multicast
+    ):
+        raise ValueError(
+            "Interne of lokale IP-adressen zijn niet toegestaan als API-basis-URL."
+        )
+
+
 def extract_python_code(response_text):
     text = response_text.strip()
     fenced = re.search(

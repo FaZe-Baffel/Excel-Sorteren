@@ -60,7 +60,8 @@ class WebAppTests(unittest.TestCase):
 
         self.assertEqual(missing.status_code, 400)
         self.assertEqual(unsupported.status_code, 400)
-        self.assertEqual(malformed.status_code, 422)
+        # .xlsx-naam zonder geldige ZIP/XLSX-magic bytes wordt geweigerd.
+        self.assertEqual(malformed.status_code, 400)
         self.assertIn("error", malformed.get_json())
 
     @patch("web_app.request_vba_module", return_value=VBA_MODULE)
