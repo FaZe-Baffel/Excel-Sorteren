@@ -6,3 +6,7 @@ openpyxl
 openai
 python-dotenv
 werkzeug
+SQLAlchemy
+psycopg[binary]
+cryptography
+PyJWT

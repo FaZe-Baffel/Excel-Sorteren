@@ -1,17 +1,38 @@
+import base64
+import functools
+import hashlib
 import io
 import logging
 import os
+import re
 import secrets
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zipfile import BadZipFile
 
+import jwt
+from cryptography.fernet import Fernet, InvalidToken as FernetInvalidToken
 from flask import Flask, jsonify, render_template, request, send_file, url_for
 from openai import OpenAI, OpenAIError
+from sqlalchemy import (
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    create_engine,
+    desc,
+)
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from sqlalchemy.pool import StaticPool
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 from openpyxl.utils.exceptions import InvalidFileException
 
@@ -45,6 +66,227 @@ app.wsgi_app = ProxyFix(
 )
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger(__name__)
+
+
+# --- Database (PostgreSQL via DATABASE_URL, met SQLite als lokale fallback) --
+
+JOB_RETENTION_DAYS = int(os.getenv("JOB_RETENTION_DAYS", "7"))
+
+
+def _utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _database_url():
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        url = "sqlite:///app.db"
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+
+DATABASE_URL = _database_url()
+_engine_kwargs = {}
+if DATABASE_URL.startswith("sqlite"):
+    _engine_kwargs["connect_args"] = {"check_same_thread": False}
+    if ":memory:" in DATABASE_URL:
+        _engine_kwargs["poolclass"] = StaticPool
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, **_engine_kwargs)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+Base = declarative_base()
+
+
+@contextmanager
+def db_session():
+    session = SessionLocal()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
+class UserConfig(Base):
+    __tablename__ = "user_configs"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True)
+    provider = Column(String(100), nullable=False)
+    base_url = Column(String(1024), nullable=False)
+    model = Column(String(255), nullable=False)
+    encrypted_api_key = Column(LargeBinary, nullable=False)
+    key_hint = Column(String(16), nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    user = relationship("User", backref="config")
+
+
+class ProcessingJob(Base):
+    __tablename__ = "processing_jobs"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    source_filename = Column(String(255), nullable=False)
+    output_filename = Column(String(255), nullable=False)
+    macro_filename = Column(String(255), nullable=False)
+    provider = Column(String(100), nullable=False)
+    model = Column(String(255), nullable=False)
+    xlsx_data = Column(LargeBinary, nullable=False)
+    bas_data = Column(LargeBinary, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=_utcnow, index=True)
+
+    user = relationship("User", backref="jobs")
+
+
+_db_ready = False
+
+
+def init_db():
+    global _db_ready
+    Base.metadata.create_all(engine)
+    _db_ready = True
+
+
+def _ensure_db():
+    if not _db_ready:
+        init_db()
+
+
+try:
+    init_db()
+except Exception:
+    logger.exception(
+        "Database-tabels aanmaken mislukt bij het opstarten; "
+        "wordt opnieuw geprobeerd bij het eerste databaseverzoek."
+    )
+
+
+# --- Versleuteling van BYOK API-keys met Fernet ------------------------------
+
+_EPHEMERAL_MASTER_KEY = Fernet.generate_key().decode("ascii")
+_fernet_cache = {}
+_warned_missing_master_key = False
+
+
+def _master_key_bytes():
+    global _warned_missing_master_key
+    raw = os.getenv("ENCRYPTION_MASTER_KEY", "").strip()
+    if not raw:
+        if not _warned_missing_master_key:
+            logger.warning(
+                "ENCRYPTION_MASTER_KEY is niet ingesteld; er wordt een tijdelijke "
+                "sleutel gebruikt waardoor versleutelde data na een herstart "
+                "niet meer leesbaar zijn. Stel ENCRYPTION_MASTER_KEY in voor productie."
+            )
+            _warned_missing_master_key = True
+        raw = _EPHEMERAL_MASTER_KEY
+    try:
+        decoded = base64.urlsafe_b64decode(raw.encode("ascii"))
+        if len(decoded) == 32:
+            return raw.encode("ascii")
+    except (ValueError, UnicodeEncodeError):
+        pass
+    return base64.urlsafe_b64encode(hashlib.sha256(raw.encode("utf-8")).digest())
+
+
+def _get_fernet():
+    key = _master_key_bytes()
+    fernet = _fernet_cache.get(key)
+    if fernet is None:
+        fernet = Fernet(key)
+        _fernet_cache[key] = fernet
+    return fernet
+
+
+def encrypt_api_key(plaintext):
+    return _get_fernet().encrypt(plaintext.encode("utf-8"))
+
+
+def decrypt_api_key(blob):
+    return _get_fernet().decrypt(bytes(blob)).decode("utf-8")
+
+
+# --- JWT-authenticatie --------------------------------------------------------
+
+JWT_ALGORITHM = "HS256"
+JWT_TTL = timedelta(hours=int(os.getenv("JWT_TTL_HOURS", "24")))
+_EPHEMERAL_JWT_SECRET = secrets.token_urlsafe(48)
+_warned_missing_jwt_secret = False
+
+
+def _jwt_secret():
+    global _warned_missing_jwt_secret
+    secret = os.getenv("JWT_SECRET", "").strip()
+    if not secret:
+        if not _warned_missing_jwt_secret:
+            logger.warning(
+                "JWT_SECRET is niet ingesteld; er wordt een tijdelijke sleutel "
+                "gebruikt waardoor tokens na een herstart ongeldig zijn. "
+                "Stel JWT_SECRET in voor productie."
+            )
+            _warned_missing_jwt_secret = True
+        secret = _EPHEMERAL_JWT_SECRET
+    return secret
+
+
+def create_access_token(user):
+    now = _utcnow()
+    payload = {
+        "sub": str(user.id),
+        "email": user.email,
+        "iat": now,
+        "exp": now + JWT_TTL,
+    }
+    return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
+
+
+def _user_id_from_token():
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return None
+    token = auth_header[len("Bearer "):].strip()
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        return None
+    try:
+        return int(payload.get("sub"))
+    except (TypeError, ValueError):
+        return None
+
+
+def login_required(view):
+    @functools.wraps(view)
+    def wrapped(*args, **kwargs):
+        _ensure_db()
+        user_id = _user_id_from_token()
+        if user_id is None:
+            return jsonify(error="Authenticatie vereist. Meld je aan om door te gaan."), 401
+        with db_session() as session:
+            user = session.get(User, user_id)
+            if user is None:
+                return jsonify(error="Authenticatie vereist. Meld je aan om door te gaan."), 401
+            return view(session, user, *args, **kwargs)
+
+    return wrapped
 
 MACRO_IMPORT_STEPS = [
     "Download het verwerkte .xlsx-bestand en het bijbehorende .bas-bestand.",
@@ -197,6 +439,169 @@ def test_api_key():
     return jsonify(valid=True)
 
 
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+MIN_PASSWORD_LENGTH = 8
+
+
+def _user_payload(user):
+    return {
+        "id": user.id,
+        "email": user.email,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+
+
+@app.post("/api/auth/register")
+def register():
+    _ensure_db()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(error="Verstuur gebruikersgegevens als JSON."), 400
+    email = str(payload.get("email", "")).strip().lower()
+    password = payload.get("password")
+    if not EMAIL_RE.match(email):
+        return jsonify(error="Vul een geldig e-mailadres in."), 400
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+        return jsonify(
+            error=f"Het wachtwoord moet minimaal {MIN_PASSWORD_LENGTH} tekens bevatten."
+        ), 400
+    with db_session() as session:
+        if session.query(User).filter_by(email=email).first() is not None:
+            return jsonify(error="Er bestaat al een account met dit e-mailadres."), 409
+        user = User(email=email, password_hash=generate_password_hash(password))
+        session.add(user)
+        session.flush()
+        token = create_access_token(user)
+        return jsonify(token=token, token_type="Bearer", user=_user_payload(user)), 201
+
+
+@app.post("/api/auth/login")
+def login():
+    _ensure_db()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(error="Verstuur gebruikersgegevens als JSON."), 400
+    email = str(payload.get("email", "")).strip().lower()
+    password = payload.get("password")
+    if not isinstance(password, str) or not email:
+        return jsonify(error="Vul je e-mailadres en wachtwoord in."), 400
+    with db_session() as session:
+        user = session.query(User).filter_by(email=email).first()
+        if user is None or not check_password_hash(user.password_hash, password):
+            return jsonify(error="Onjuiste inloggegevens."), 401
+        token = create_access_token(user)
+        return jsonify(token=token, token_type="Bearer", user=_user_payload(user))
+
+
+def _config_payload(config):
+    return {
+        "provider": config.provider,
+        "base_url": config.base_url,
+        "model": config.model,
+        "has_key": True,
+        "key_hint": config.key_hint,
+    }
+
+
+@app.get("/api/user/config")
+@login_required
+def get_user_config(session, user):
+    config = session.query(UserConfig).filter_by(user_id=user.id).first()
+    if config is None:
+        return jsonify(has_key=False)
+    return jsonify(**_config_payload(config))
+
+
+@app.put("/api/user/config")
+@login_required
+def put_user_config(session, user):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(error="Verstuur providerinstellingen als JSON."), 400
+    provider = payload.get("provider")
+    base_url = payload.get("base_url")
+    model = payload.get("model")
+    api_key = payload.get("api_key")
+    if not isinstance(provider, str) or not _provider_is_available(provider):
+        return jsonify(error="Kies een ondersteunde AI-provider."), 400
+    if not isinstance(base_url, str) or not base_url.strip():
+        return jsonify(error="Vul een API-basis-URL in."), 400
+    if not isinstance(model, str) or not model.strip():
+        return jsonify(error="Vul een modelnaam of Azure-deploymentnaam in."), 400
+    if not isinstance(api_key, str) or not api_key.strip():
+        return jsonify(error="Vul een API-key in."), 400
+    try:
+        validate_api_base_url(base_url, provider)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+    stripped_key = api_key.strip()
+    config = session.query(UserConfig).filter_by(user_id=user.id).first()
+    if config is None:
+        config = UserConfig(user_id=user.id)
+        session.add(config)
+    config.provider = provider
+    config.base_url = base_url.strip()
+    config.model = model.strip()
+    config.encrypted_api_key = encrypt_api_key(stripped_key)
+    config.key_hint = stripped_key[-4:]
+    return jsonify(**_config_payload(config))
+
+
+def _job_payload(job):
+    return {
+        "id": job.id,
+        "source_filename": job.source_filename,
+        "output_filename": job.output_filename,
+        "macro_filename": job.macro_filename,
+        "provider": job.provider,
+        "model": job.model,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "expires_at": job.expires_at.isoformat() if job.expires_at else None,
+        "download_url": url_for("download_job", job_id=job.id, artifact="workbook"),
+        "macro_download_url": url_for("download_job", job_id=job.id, artifact="macro"),
+    }
+
+
+@app.get("/api/user/history")
+@login_required
+def get_user_history(session, user):
+    jobs = (
+        session.query(ProcessingJob)
+        .filter(ProcessingJob.user_id == user.id, ProcessingJob.expires_at > _utcnow())
+        .order_by(desc(ProcessingJob.created_at), desc(ProcessingJob.id))
+        .limit(10)
+        .all()
+    )
+    return jsonify(jobs=[_job_payload(job) for job in jobs])
+
+
+@app.get("/api/jobs/<int:job_id>/download")
+@login_required
+def download_job(session, user, job_id):
+    artifact_name = request.args.get("artifact", "workbook")
+    job = session.get(ProcessingJob, job_id)
+    if job is None or job.user_id != user.id:
+        return jsonify(error="Deze download bestaat niet."), 404
+    if job.expires_at <= _utcnow():
+        return jsonify(error="Deze download is verlopen. Verwerk het bestand opnieuw."), 404
+    if artifact_name == "macro":
+        content = job.bas_data
+        filename = job.macro_filename
+        mimetype = "text/plain; charset=us-ascii"
+    else:
+        content = job.xlsx_data
+        filename = job.output_filename
+        mimetype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return send_file(
+        io.BytesIO(bytes(content)),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=filename,
+        max_age=0,
+    )
+
+
 @app.post("/api/process")
 def process_upload():
     upload = request.files.get("file")
@@ -205,7 +610,36 @@ def process_upload():
     if Path(upload.filename).suffix.lower() != ".xlsx":
         return jsonify(error="Alleen .xlsx-bestanden worden ondersteund."), 400
 
+    user_id = _user_id_from_token()
+    stored_config = None
+    if user_id is not None:
+        try:
+            _ensure_db()
+            with db_session() as session:
+                if session.get(User, user_id) is not None:
+                    config = session.query(UserConfig).filter_by(user_id=user_id).first()
+                    if config is not None:
+                        stored_config = {
+                            "provider": config.provider,
+                            "base_url": config.base_url,
+                            "model": config.model,
+                            "api_key": None,
+                        }
+                        try:
+                            stored_config["api_key"] = decrypt_api_key(config.encrypted_api_key)
+                        except FernetInvalidToken:
+                            logger.warning(
+                                "Opgeslagen API-key van gebruiker %s kon niet worden "
+                                "ontsleuteld (ENCRYPTION_MASTER_KEY gewijzigd?).",
+                                user_id,
+                            )
+        except Exception:
+            logger.exception("Opgeslagen providerinstellingen ophalen mislukt")
+            user_id = None
+
     provider = request.form.get("provider", "")
+    if not provider and stored_config is not None:
+        provider = stored_config["provider"]
     if not _provider_is_available(provider):
         return jsonify(error="Kies een ondersteunde AI-provider."), 400
 
@@ -214,6 +648,13 @@ def process_upload():
         context_rows = parse_context_rows(request.form.get("context_rows", "3"))
         base_url = request.form.get("base_url", "").strip()
         model = request.form.get("model", "").strip()
+        if stored_config is not None:
+            if not base_url:
+                base_url = stored_config["base_url"]
+            if not model:
+                model = stored_config["model"]
+            if not api_key.strip() and stored_config["api_key"]:
+                api_key = stored_config["api_key"]
 
         source = io.BytesIO(upload.read())
         frame = load_source_dataframe(source)
@@ -267,7 +708,28 @@ def process_upload():
                 },
             }
 
-        return jsonify(
+        job_id = None
+        if user_id is not None:
+            try:
+                with db_session() as session:
+                    job = ProcessingJob(
+                        user_id=user_id,
+                        source_filename=(secure_filename(upload.filename) or upload.filename)[:255],
+                        output_filename=download_name[:255],
+                        macro_filename=macro_name[:255],
+                        provider=provider,
+                        model=model,
+                        xlsx_data=output_bytes,
+                        bas_data=macro_bytes,
+                        expires_at=_utcnow() + timedelta(days=JOB_RETENTION_DAYS),
+                    )
+                    session.add(job)
+                    session.flush()
+                    job_id = job.id
+            except Exception:
+                logger.exception("ProcessingJob opslaan in de database mislukt")
+
+        response_payload = dict(
             preview=preview_workbook(workbook),
             code=generated_code,
             macro_code=macro_code,
@@ -288,6 +750,9 @@ def process_upload():
             filename=download_name,
             macro_filename=macro_name,
         )
+        if job_id is not None:
+            response_payload["job_id"] = job_id
+        return jsonify(**response_payload)
     except (ValueError, BadZipFile, InvalidFileException, OpenAIError) as exc:
         if isinstance(exc, OpenAIError):
             safe_error = (
