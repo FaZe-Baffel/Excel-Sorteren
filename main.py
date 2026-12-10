@@ -396,6 +396,7 @@ WORKSHEET_ORDER = (
     "Activiteiten",
     "Snel overzicht",
     "Cijfers",
+    "Foutcontrole",
     "Archief",
     "Lijsten",
 )
@@ -2016,6 +2017,289 @@ def _add_kpi_sheet(sheet):
     sheet.sheet_view.showGridLines = False
 
 
+ERROR_CONTROL_COLUMNS = (
+    "Tabblad",
+    "Rijnummer",
+    "Klantnummer",
+    "Kolom",
+    "Huidige waarde",
+    "Ernst",
+    "Omschrijving fout",
+    "Advies oplossing",
+)
+
+ERROR_SEVERITY_FILLS = {
+    "Fout": "FFFFC7CE",
+    "Waarschuwing": "FFFFE699",
+    "OK": "FFC6EFCE",
+}
+
+# Kolommen met een dropdown-keuzelijst (kolom -> defined name in LIST_DEFINITIONS).
+ERROR_DROPDOWN_COLUMNS = {
+    "Bedrijven": {
+        "Rechtsvorm": "lijst_Rechtsvorm",
+        "Type": "lijst_Type",
+        "Hoofdgewas": "lijst_Gewas",
+        "Status": "lijst_Status",
+        "Land": "lijst_Land",
+        "LTO-organisatie": "lijst_LTO",
+        "Intern contact": "lijst_Intern",
+        "Verzendwijze": "lijst_Verzendwijze",
+    },
+    "Contactpersonen": {
+        "Hoofdcontact": "lijst_JaNee",
+        "Aanhef": "lijst_Aanhef",
+        "Nieuwsbrief (toestemming)": "lijst_JaNee",
+        "Status": "lijst_Persoonstatus",
+    },
+    "Contactmomenten": {
+        "Soort": "lijst_Contactsoort",
+        "Medewerker": "lijst_Intern",
+        "Afgerond": "lijst_JaNee",
+    },
+    "Gewassen": {"Gewas": "lijst_Gewas", "Teelt": "lijst_Teelt"},
+    "Activiteiten": {"Soort": "lijst_Soort", "Rol": "lijst_Rol"},
+    "Archief": {"Soort": "lijst_Soort", "Rol": "lijst_Rol"},
+}
+
+ERROR_EMAIL_COLUMNS = {
+    "Bedrijven": ["E-mail algemeen"],
+    "Contactpersonen": ["E-mail"],
+}
+
+ERROR_DATE_COLUMNS = {
+    "Bedrijven": ["Laatst gewijzigd"],
+    "Contactmomenten": ["Datum", "Actie vóór"],
+    "Activiteiten": ["Startdatum", "Einddatum / opgezegd per"],
+    "Archief": ["Jaar"],
+}
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_POSTCODE_RE = re.compile(r"^\d{4}\s?[A-Za-z]{2}$")
+_KVK_RE = re.compile(r"^\d{8}$")
+
+
+def _is_empty_value(value):
+    if value is None or pd.isna(value):
+        return True
+    return isinstance(value, str) and not value.strip()
+
+
+def _is_valid_date_value(value):
+    if _is_empty_value(value):
+        return True
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, np.integer)):
+        return 1900 <= int(value) <= 2100
+    if isinstance(value, (float, np.floating)):
+        return False
+    text = str(value).strip()
+    if re.fullmatch(r"\d{4}", text):
+        return 1900 <= int(text) <= 2100
+    if text.isdigit():
+        return False
+    try:
+        parsed = pd.to_datetime(text, errors="coerce", format="%Y-%m-%d")
+        if pd.isna(parsed):
+            parsed = pd.to_datetime(text, errors="coerce", dayfirst=True)
+    except (ValueError, TypeError):
+        return False
+    return pd.notna(parsed)
+
+
+def build_error_control_table(tables):
+    """Deterministische foutcontrole over de zes doeltabbladen (recommended-modus)."""
+    rows = []
+
+    def add(tabblad, excel_row, klantnummer, kolom, waarde, ernst, omschrijving, advies):
+        rows.append(
+            {
+                "Tabblad": tabblad,
+                "Rijnummer": excel_row,
+                "Klantnummer": klantnummer,
+                "Kolom": kolom,
+                "Huidige waarde": "(leeg)" if _is_empty_value(waarde) else str(waarde),
+                "Ernst": ernst,
+                "Omschrijving fout": omschrijving,
+                "Advies oplossing": advies,
+            }
+        )
+
+    bedrijven = tables.get("Bedrijven")
+    if not isinstance(bedrijven, pd.DataFrame):
+        bedrijven = pd.DataFrame()
+
+    valid_klantnummers = set()
+    seen_klantnummers = set()
+    for index, row in bedrijven.iterrows():
+        excel_row = index + 2
+        klantnummer_raw = row.get("Klantnummer")
+        klantnummer = "" if _is_empty_value(klantnummer_raw) else str(klantnummer_raw).strip()
+        if not klantnummer:
+            add(
+                "Bedrijven", excel_row, "Onbekend", "Klantnummer", klantnummer_raw,
+                "Fout", "Ontbrekend Klantnummer in het tabblad Bedrijven.",
+                "Vul een uniek klantnummer in dat overeenkomt met het tabblad Bedrijven, "
+                "of verwijder lege spookrijen.",
+            )
+        else:
+            valid_klantnummers.add(klantnummer)
+            if klantnummer in seen_klantnummers:
+                add(
+                    "Bedrijven", excel_row, klantnummer, "Klantnummer", klantnummer_raw,
+                    "Fout", f"Dubbel Klantnummer {klantnummer} in het tabblad Bedrijven.",
+                    "Controleer of dit bedrijf dubbel in het bronbestand staat en voeg "
+                    "de gegevens samen tot één hoofdrecord.",
+                )
+            else:
+                seen_klantnummers.add(klantnummer)
+        if _is_empty_value(row.get("Bedrijfsnaam")):
+            add(
+                "Bedrijven", excel_row, klantnummer or "Onbekend", "Bedrijfsnaam",
+                row.get("Bedrijfsnaam"), "Fout", "Ontbrekende Bedrijfsnaam in Bedrijven.",
+                "Vul de ontbrekende bedrijfsnaam aan vanuit het bronbestand of de KvK-gegevens.",
+            )
+
+    seen_emails = set()
+    for table_key in TABLE_SCHEMAS:
+        frame = tables.get(table_key)
+        if not isinstance(frame, pd.DataFrame):
+            continue
+        dropdowns = ERROR_DROPDOWN_COLUMNS.get(table_key, {})
+        email_columns = ERROR_EMAIL_COLUMNS.get(table_key, [])
+        date_columns = ERROR_DATE_COLUMNS.get(table_key, [])
+        for index, row in frame.iterrows():
+            excel_row = index + 2
+            klantnummer_raw = row.get("Klantnummer")
+            klantnummer = "" if _is_empty_value(klantnummer_raw) else str(klantnummer_raw).strip()
+            klant_display = klantnummer or "Onbekend"
+
+            if table_key != "Bedrijven" and klantnummer and klantnummer not in valid_klantnummers:
+                add(
+                    table_key, excel_row, klantnummer, "Klantnummer", klantnummer_raw,
+                    "Fout",
+                    f"Weesrecord: Klantnummer {klantnummer} komt niet voor in Bedrijven.",
+                    "Voeg dit klantnummer eerst toe aan het tabblad Bedrijven of "
+                    "corrigeer het klantnummer op deze rij.",
+                )
+            if table_key == "Contactpersonen" and _is_empty_value(row.get("Achternaam")):
+                add(
+                    table_key, excel_row, klant_display, "Achternaam", row.get("Achternaam"),
+                    "Fout", "Ontbrekende Achternaam in Contactpersonen.",
+                    "Vul de ontbrekende achternaam aan vanuit het bronbestand.",
+                )
+
+            for column, defined_name in dropdowns.items():
+                value = row.get(column)
+                if _is_empty_value(value):
+                    continue
+                allowed = LIST_DEFINITIONS[defined_name][1]
+                if str(value).strip() not in allowed:
+                    add(
+                        table_key, excel_row, klant_display, column, value,
+                        "Waarschuwing",
+                        f"Ongeldige keuzelijstwaarde '{value}' voor kolom '{column}'.",
+                        "Kies een geldige waarde uit de dropdownlijst op het tabblad "
+                        "Lijsten (huidige waarde wijkt af van de standaardlijst).",
+                    )
+
+            for column in email_columns:
+                value = row.get(column)
+                if _is_empty_value(value):
+                    continue
+                text = str(value).strip()
+                if not _EMAIL_RE.match(text):
+                    add(
+                        table_key, excel_row, klant_display, column, value,
+                        "Waarschuwing", f"Ongeldig e-mailadres '{text}'.",
+                        "Corrigeer het e-mailadres naar het formaat 'naam@domein.nl' "
+                        "(één @ met een geldig domein erachter).",
+                    )
+                elif table_key == "Contactpersonen":
+                    normalized = text.lower()
+                    if normalized in seen_emails:
+                        add(
+                            table_key, excel_row, klant_display, column, value,
+                            "Waarschuwing",
+                            f"Dubbel e-mailadres '{text}' in Contactpersonen.",
+                            "Controleer of dit bedrijf dubbel in het bronbestand staat en "
+                            "voeg de gegevens samen tot één hoofdrecord.",
+                        )
+                    else:
+                        seen_emails.add(normalized)
+
+            if table_key == "Bedrijven":
+                postcode = row.get("Postcode")
+                if not _is_empty_value(postcode) and not _POSTCODE_RE.match(str(postcode).strip()):
+                    add(
+                        table_key, excel_row, klant_display, "Postcode", postcode,
+                        "Waarschuwing", f"Ongeldige Nederlandse postcode '{postcode}'.",
+                        "Corrigeer de postcode naar het formaat '1234 AB' met spatie.",
+                    )
+                kvk = row.get("KvK-nummer")
+                if not _is_empty_value(kvk) and not _KVK_RE.match(str(kvk).strip()):
+                    add(
+                        table_key, excel_row, klant_display, "KvK-nummer", kvk,
+                        "Waarschuwing", f"Ongeldig KvK-nummer '{kvk}'.",
+                        "Corrigeer het KvK-nummer naar exact 8 cijfers (zie kvk.nl).",
+                    )
+
+            for column in date_columns:
+                value = row.get(column)
+                if not _is_valid_date_value(value):
+                    add(
+                        table_key, excel_row, klant_display, column, value,
+                        "Waarschuwing",
+                        f"Ongeldige of onleesbare datum '{value}' in kolom '{column}'.",
+                        "Corrigeer de datum naar een geldige datum in het formaat "
+                        "dd-mm-jjjj (Excel herkent dat automatisch).",
+                    )
+
+    if not rows:
+        rows.append(
+            {
+                "Tabblad": "",
+                "Rijnummer": "",
+                "Klantnummer": "",
+                "Kolom": "",
+                "Huidige waarde": "",
+                "Ernst": "OK",
+                "Omschrijving fout": "Geen fouten of afwijkingen aangetroffen.",
+                "Advies oplossing": "Het bestand is klaar voor import of gebruik.",
+            }
+        )
+    return pd.DataFrame(rows, columns=list(ERROR_CONTROL_COLUMNS))
+
+
+def _add_error_control_sheet(sheet, error_table):
+    sheet.append(list(ERROR_CONTROL_COLUMNS))
+    for row in error_table.itertuples(index=False, name=None):
+        sheet.append([_excel_safe_value(value) for value in row])
+    _style_header_row(sheet)
+    sheet.freeze_panes = "A2"
+    sheet.sheet_view.showGridLines = False
+
+    wrap_column_indexes = {
+        ERROR_CONTROL_COLUMNS.index("Omschrijving fout") + 1,
+        ERROR_CONTROL_COLUMNS.index("Advies oplossing") + 1,
+    }
+    ernst_column = ERROR_CONTROL_COLUMNS.index("Ernst") + 1
+    for row_index in range(2, sheet.max_row + 1):
+        ernst = sheet.cell(row=row_index, column=ernst_column).value
+        fill_color = ERROR_SEVERITY_FILLS.get(ernst)
+        for column_index in range(1, len(ERROR_CONTROL_COLUMNS) + 1):
+            cell = sheet.cell(row=row_index, column=column_index)
+            if fill_color is not None:
+                cell.fill = PatternFill(fill_type="solid", fgColor=fill_color)
+            if column_index in wrap_column_indexes:
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+    widths = (18, 10, 14, 22, 24, 14, 50, 55)
+    for column_index, width in enumerate(widths, start=1):
+        sheet.column_dimensions[get_column_letter(column_index)].width = width
+
+
 def build_workbook(tables):
     tables = _normalize_extracted_tables(tables)
     workbook = Workbook()
@@ -2030,6 +2314,7 @@ def build_workbook(tables):
         _add_data_table(workbook[key], key, tables[key])
     _add_quick_overview(workbook["Snel overzicht"])
     _add_kpi_sheet(workbook["Cijfers"])
+    _add_error_control_sheet(workbook["Foutcontrole"], build_error_control_table(tables))
     _add_list_sheet(workbook, workbook["Lijsten"])
     _add_data_validations(workbook)
     _add_conditional_formatting(workbook)
