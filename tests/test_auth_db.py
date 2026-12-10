@@ -427,7 +427,7 @@ def test_job_download_checks_authentication_ownership_and_expiry(client):
 
 def test_process_forwards_custom_instructions_to_ai_and_truncates(client, monkeypatch):
     transform, vba = mock_ai(monkeypatch)
-    instructions = "Negeer rijen met status Gestopt. " + "x" * 1200
+    instructions = "Negeer rijen met status Gestopt. " + "x" * 6200
 
     response = client.post(
         "/api/process",
@@ -443,8 +443,8 @@ def test_process_forwards_custom_instructions_to_ai_and_truncates(client, monkey
     )
 
     assert response.status_code == 200, response.get_data(as_text=True)
-    expected = instructions.strip()[:1000]
-    assert len(expected) == 1000
+    expected = instructions.strip()[:6000]
+    assert len(expected) == 6000
     assert transform.call_args.kwargs["custom_instructions"] == expected
     assert vba.call_args.kwargs["custom_instructions"] == expected
 

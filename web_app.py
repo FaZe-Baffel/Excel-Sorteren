@@ -193,7 +193,7 @@ class ProcessingJob(Base):
     macro_filename = Column(String(255), nullable=False)
     provider = Column(String(100), nullable=False)
     model = Column(String(255), nullable=False)
-    custom_instructions = Column(String(1000), nullable=True)
+    custom_instructions = Column(String(6000), nullable=True)
     xlsx_data = Column(LargeBinary, nullable=False)
     bas_data = Column(LargeBinary, nullable=False)
     expires_at = Column(DateTime, nullable=False)
@@ -223,7 +223,7 @@ def _ensure_processing_job_columns():
             connection.execute(
                 text(
                     "ALTER TABLE processing_jobs "
-                    "ADD COLUMN custom_instructions VARCHAR(1000)"
+                    "ADD COLUMN custom_instructions VARCHAR(6000)"
                 )
             )
 
@@ -765,7 +765,14 @@ def process_upload():
     api_key = request.form.get("api_key", "")
     try:
         context_rows = parse_context_rows(request.form.get("context_rows", "3"))
-        custom_instructions = request.form.get("custom_instructions", "").strip()[:1000]
+        custom_instructions = request.form.get("custom_instructions", "").strip()[:6000]
+        prompt_mode = request.form.get("prompt_mode", "recommended").strip()
+        if prompt_mode not in ("recommended", "custom_only"):
+            prompt_mode = "recommended"
+        if prompt_mode == "custom_only" and not custom_instructions:
+            return jsonify(
+                error="Vul een eigen prompt in wanneer je kiest voor 'Volledig eigen prompt'."
+            ), 400
         base_url = request.form.get("base_url", "").strip()
         model = request.form.get("model", "").strip()
         if stored_config is not None:
@@ -793,14 +800,24 @@ def process_upload():
             provider=provider,
             context_rows=context_rows,
             custom_instructions=custom_instructions or None,
+            prompt_mode=prompt_mode,
         )
-        macro_code = request_vba_module(
-            api_key,
-            base_url,
-            model,
-            provider=provider,
-            custom_instructions=custom_instructions or None,
-        )
+        if prompt_mode == "custom_only":
+            # Zonder de vaste CRM-structuur zijn de standaardmacro's niet van toepassing.
+            macro_code = (
+                'Attribute VB_Name = "ExcelSorterenAutomatisering"\r\n'
+                "Option Explicit\r\n"
+                "' In de modus 'Volledig eigen prompt' zijn geen vaste CRM-macro's van toepassing.\r\n"
+                "' Voeg hier handmatig eigen macro's toe als je die nodig hebt.\r\n"
+            )
+        else:
+            macro_code = request_vba_module(
+                api_key,
+                base_url,
+                model,
+                provider=provider,
+                custom_instructions=custom_instructions or None,
+            )
 
         output = io.BytesIO()
         workbook.save(output)

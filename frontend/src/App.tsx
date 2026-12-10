@@ -8,7 +8,12 @@ import {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
-const MAX_CUSTOM_INSTRUCTIONS = 1000;
+const MAX_CUSTOM_INSTRUCTIONS = 6000;
+
+const CUSTOM_ONLY_TEMPLATE =
+  "Maak een nieuw tabblad 'Overzicht' met per plaats het aantal actieve bedrijven en hun hoofdgewas.";
+
+type PromptMode = "recommended" | "custom_only";
 
 type Provider = {
   name: string;
@@ -377,6 +382,8 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [contextRows, setContextRows] = useState(3);
   const [customInstructions, setCustomInstructions] = useState("");
+  const [promptMode, setPromptMode] = useState<PromptMode>("recommended");
+  const [instructionsError, setInstructionsError] = useState("");
   const [processing, setProcessing] = useState(false);
   const [processError, setProcessError] = useState("");
   const [statusIndex, setStatusIndex] = useState(0);
@@ -745,6 +752,13 @@ export default function App() {
       setFileError("Kies eerst een .xlsx-bestand.");
       return;
     }
+    if (promptMode === "custom_only" && !customInstructions.trim()) {
+      setInstructionsError(
+        "Vul een eigen prompt in wanneer je kiest voor 'Volledig eigen prompt'.",
+      );
+      return;
+    }
+    setInstructionsError("");
     setStep(5);
     setProcessing(true);
     setProcessError("");
@@ -757,6 +771,7 @@ export default function App() {
     formData.append("base_url", baseUrl);
     formData.append("model", model);
     formData.append("context_rows", String(contextRows));
+    formData.append("prompt_mode", promptMode);
     if (customInstructions.trim()) {
       formData.append("custom_instructions", customInstructions.trim());
     }
@@ -1310,22 +1325,101 @@ export default function App() {
                 </label>
               </div>
               <div className="mt-4">
-                <Accordion title="Extra AI-instructies (optioneel)">
+                <span className="field-label mb-2 block">Prompt-modus</span>
+                <div className="prompt-mode" role="radiogroup" aria-label="Prompt-modus">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={promptMode === "recommended"}
+                    className={`prompt-mode-option ${promptMode === "recommended" ? "selected" : ""}`}
+                    onClick={() => setPromptMode("recommended")}
+                  >
+                    <span className="prompt-mode-header">
+                      <span className="prompt-mode-title">Standaard prompt + aanvullingen</span>
+                      <span className="prompt-mode-badge">Aanbevolen</span>
+                    </span>
+                    <span className="prompt-mode-desc">
+                      Gebruikt de ingebouwde CRM-structuur (6 tabbladen, keuzelijsten en
+                      opmaak) en voegt het optionele tekstveld toe als aanvullende instructie.
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={promptMode === "custom_only"}
+                    className={`prompt-mode-option ${promptMode === "custom_only" ? "selected" : ""}`}
+                    onClick={() => setPromptMode("custom_only")}
+                  >
+                    <span className="prompt-mode-header">
+                      <span className="prompt-mode-title">Volledig eigen prompt</span>
+                    </span>
+                    <span className="prompt-mode-desc">
+                      Negeert de standaard CRM-mapping; jouw prompt bepaalt volledig welke
+                      tabbladen en kolommen worden gegenereerd.
+                    </span>
+                  </button>
+                </div>
+              </div>
+              {promptMode === "custom_only" ? (
+                <div className="mt-4">
                   <label className="field-label">
+                    <span className="mb-2 block">
+                      Jouw eigen prompt <span className="text-[#B42318]">*</span>
+                    </span>
                     <textarea
                       value={customInstructions}
                       maxLength={MAX_CUSTOM_INSTRUCTIONS}
-                      onChange={(event) => setCustomInstructions(event.target.value)}
-                      placeholder="Bijv. 'Negeer rijen met status Gestopt' of 'Koppel kolom X aan Opmerkingen'..."
-                      rows={4}
+                      onChange={(event) => {
+                        setCustomInstructions(event.target.value);
+                        if (event.target.value.trim()) setInstructionsError("");
+                      }}
+                      placeholder="Beschrijf hier exact welke tabbladen en kolommen je in het resultaatbestand wilt, bijv. 'Maak een nieuw tabblad Overzicht met per plaats het aantal actieve bedrijven'..."
+                      rows={6}
+                      required
                     />
                     <span className="char-counter">
                       {customInstructions.length}/{MAX_CUSTOM_INSTRUCTIONS}
                     </span>
                   </label>
-                </Accordion>
-              </div>
-              <Button onClick={processFile} disabled={!file} className="mt-6 w-full">
+                  <p className="hint-text">
+                    In deze modus bepaalt jouw prompt volledig welke tabbladen en kolommen in
+                    het resultaatbestand komen.
+                  </p>
+                  <button
+                    type="button"
+                    className="button-secondary template-button"
+                    onClick={() => {
+                      setCustomInstructions(CUSTOM_ONLY_TEMPLATE);
+                      setInstructionsError("");
+                    }}
+                  >
+                    Laad voorbeeldsjabloon
+                  </button>
+                  {instructionsError && <p className="error-message mt-3">{instructionsError}</p>}
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <Accordion title="Extra AI-instructies (optioneel)">
+                    <label className="field-label">
+                      <textarea
+                        value={customInstructions}
+                        maxLength={MAX_CUSTOM_INSTRUCTIONS}
+                        onChange={(event) => setCustomInstructions(event.target.value)}
+                        placeholder="Bijv. 'Negeer rijen met status Gestopt' of 'Koppel kolom X aan Opmerkingen'..."
+                        rows={4}
+                      />
+                      <span className="char-counter">
+                        {customInstructions.length}/{MAX_CUSTOM_INSTRUCTIONS}
+                      </span>
+                    </label>
+                  </Accordion>
+                </div>
+              )}
+              <Button
+                onClick={processFile}
+                disabled={!file || (promptMode === "custom_only" && !customInstructions.trim())}
+                className="mt-6 w-full"
+              >
                 Verwerk bestand <ArrowRight />
               </Button>
             </div>

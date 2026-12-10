@@ -1273,7 +1273,7 @@ class _ExtractionFrame(pd.DataFrame):
         return super().__getitem__(key)
 
 
-def execute_extraction_code(frame, code):
+def execute_extraction_code(frame, code, normalize=True):
     code, tree = validate_extraction_code(strip_safe_imports(code))
     source_frame = _ExtractionFrame(frame.copy())
     source_frame.columns = [
@@ -1338,7 +1338,9 @@ def execute_extraction_code(frame, code):
         else:
             message = f"{type(exc).__name__}: {exc}"
         raise ValueError(message) from exc
-    return _normalize_extracted_tables(extracted)
+    if normalize:
+        return _normalize_extracted_tables(extracted)
+    return _validate_custom_tables(extracted)
 
 
 def _excel_safe_value(value):
@@ -2174,29 +2176,68 @@ def _stream_generated_code(
     return "".join(chunks)
 
 
-def request_transform(
-    frame,
-    instruction,
-    api_key,
-    base_url,
-    model,
-    provider="OpenAI",
-    context_rows=3,
-    progress_callback=None,
-    custom_instructions: str | None = None,
-):
-    validate_api_base_url(base_url, provider)
-    context_rows = parse_context_rows(context_rows)
-    if not api_key.strip() and provider != "Ollama (lokaal)":
-        raise ValueError("Vul een API-key in of configureer deze in .env.")
-    if not model.strip():
-        raise ValueError("Vul een modelnaam of Azure-deploymentnaam in.")
 
-    client = OpenAI(
-        api_key=api_key.strip() or "ollama",
-        base_url=base_url.strip().rstrip("/"),
-        timeout=600.0,
-    )
+def _validate_custom_tables(tables):
+    """Valideer de vrije tables-dictionary uit de custom_only-modus."""
+    if not isinstance(tables, dict) or not tables:
+        raise ValueError("extract_tables moet een niet-lege dictionary tables teruggeven.")
+    if len(tables) > 50:
+        raise ValueError("extract_tables mag maximaal 50 tabbladen teruggeven.")
+    for key, frame in tables.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Elke sleutel van tables moet een niet-lege tabbladnaam zijn.")
+        if not isinstance(frame, pd.DataFrame):
+            raise TypeError(f"tables[{key!r}] moet een pandas.DataFrame zijn.")
+        if len(frame.columns) > 200 or len(frame) > 1_000_000:
+            raise ValueError(f"tables[{key!r}] is te groot voor een Excel-tabblad.")
+    return tables
+
+
+_INVALID_SHEET_CHARS = re.compile(r"[\\/*?:\[\]]")
+
+
+def _safe_sheet_name(name, used_names):
+    cleaned = _INVALID_SHEET_CHARS.sub(" ", str(name)).strip()[:31] or "Blad"
+    candidate = cleaned
+    suffix = 1
+    while candidate in used_names:
+        suffix_text = f"_{suffix}"
+        candidate = cleaned[: 31 - len(suffix_text)] + suffix_text
+        suffix += 1
+    used_names.add(candidate)
+    return candidate
+
+
+def _add_dynamic_sheet(workbook, name, frame):
+    sheet = workbook.create_sheet(name)
+    headers = [str(column) for column in frame.columns]
+    sheet.append(headers)
+    for row in frame.itertuples(index=False, name=None):
+        sheet.append([_excel_safe_value(value) for value in row])
+    _style_header_row(sheet)
+    sheet.freeze_panes = "A2"
+    sheet.sheet_view.showGridLines = False
+    for index, header in enumerate(headers, start=1):
+        longest = len(header)
+        for value in frame.iloc[:100, index - 1]:
+            if pd.notna(value):
+                longest = max(longest, len(str(value)))
+        sheet.column_dimensions[get_column_letter(index)].width = min(max(12, longest + 2), 50)
+    return sheet
+
+
+def build_dynamic_workbook(tables):
+    """Bouw het output-werkboek dynamisch uit de vrije tables-dictionary (custom_only)."""
+    tables = _validate_custom_tables(tables)
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    used_names = set()
+    for key, frame in tables.items():
+        _add_dynamic_sheet(workbook, _safe_sheet_name(key, used_names), frame)
+    return workbook
+
+
+def _recommended_system_message(custom_instructions):
     schema_message = "\n".join(
         f"- {key}: {', '.join(schema['input_columns'])}"
         for key, schema in TABLE_SCHEMAS.items()
@@ -2259,12 +2300,72 @@ def request_transform(
             "het vaste 6-tabbladen schema en de validatieregels):\n"
             f"{custom_instructions.strip()}"
         )
+    return system_message
+
+
+def _custom_only_system_message(custom_instructions):
+    return (
+        "Schrijf uitsluitend compacte Python-code die precies één functie "
+        "`extract_tables(df)` definieert. De functie retourneert een dictionary "
+        "`tables` van het type dict[str, pandas.DataFrame]. Jij bepaalt volledig "
+        "zelf welke tabbladnamen (sleutels) en kolommen de DataFrames krijgen; "
+        "volg daarbij strikt de gebruikersinstructie hieronder en de structuur "
+        "van het bronbestand.\n"
+        "Lees het bron-DataFrame `df` met gewone pandas/Python: gebruik `df.get` "
+        "voor bronkolommen en `reindex(columns=...)` voor selecties van meerdere "
+        "kolommen, zodat ontbrekende kolommen als lege kolommen worden behandeld. "
+        "Maak DataFrames bij voorkeur met een dictionary van benoemde kolommen en "
+        "let op dat het aantal kolomnamen exact overeenkomt met het aantal waarden. "
+        "Verwijder IBAN's, BSN's, wachtwoorden en geboortedata. Vul ontbrekende "
+        "gegevens met lege waarden en verzin geen brondata.\n"
+        "Schrijf geen `openpyxl`-code; de app bouwt het Excel-werkboek zelf op uit "
+        "`tables`. Importeer niets en voer geen code op topniveau uit. Gebruik "
+        "alleen df, pd, np en gewone Python-basisfuncties. Retourneer `tables` "
+        "vanuit de functie. Geen markdown, comments of uitleg.\n\n"
+        "Gebruikersinstructie (bepaalt volledig de tabbladen en kolommen):\n"
+        f"{custom_instructions.strip()}"
+    )
+
+def request_transform(
+    frame,
+    instruction,
+    api_key,
+    base_url,
+    model,
+    provider="OpenAI",
+    context_rows=3,
+    progress_callback=None,
+    custom_instructions: str | None = None,
+    prompt_mode: str = "recommended",
+):
+    validate_api_base_url(base_url, provider)
+    context_rows = parse_context_rows(context_rows)
+    if not api_key.strip() and provider != "Ollama (lokaal)":
+        raise ValueError("Vul een API-key in of configureer deze in .env.")
+    if not model.strip():
+        raise ValueError("Vul een modelnaam of Azure-deploymentnaam in.")
+
+    client = OpenAI(
+        api_key=api_key.strip() or "ollama",
+        base_url=base_url.strip().rstrip("/"),
+        timeout=600.0,
+    )
+    if prompt_mode not in ("recommended", "custom_only"):
+        prompt_mode = "recommended"
+    if prompt_mode == "custom_only" and not (custom_instructions or "").strip():
+        raise ValueError(
+            "Vul een eigen prompt in wanneer je kiest voor 'Volledig eigen prompt'."
+        )
     user_message = (
         "Verwerk het bestand volgens de systeeminstructies. "
         f"Kolomnamen en maximaal de eerste {context_rows} voorbeeldrijen met "
         "niet-lege waarden (JSON):\n"
         f"{build_api_sample(frame, context_rows)}"
     )
+    if prompt_mode == "custom_only":
+        system_message = _custom_only_system_message(custom_instructions)
+    else:
+        system_message = _recommended_system_message(custom_instructions)
     messages = [
         {"role": "system", "content": system_message},
         {"role": "user", "content": user_message},
@@ -2284,7 +2385,7 @@ def request_transform(
             raise ValueError("De AI-provider heeft een leeg antwoord teruggegeven.")
         code = extract_python_code(content)
         try:
-            tables = execute_extraction_code(frame, code)
+            tables = execute_extraction_code(frame, code, normalize=prompt_mode != "custom_only")
         except ValueError as exc:
             last_error = exc
             retry_guidance = (
@@ -2333,6 +2434,8 @@ def request_transform(
             f"De AI-code bleef ongeldig na {MAX_EXTRACTION_ATTEMPTS} pogingen: "
             f"{last_error}.{remediation}"
         ) from last_error
+    if prompt_mode == "custom_only":
+        return build_dynamic_workbook(best_tables), best_code
     return build_workbook(best_tables), best_code
 
 

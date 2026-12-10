@@ -21,6 +21,15 @@ De API-key kan ook rechtstreeks in de webinterface worden ingevuld en wordt niet
 
 Open na het opstarten van de webserver `http://127.0.0.1:8000`. Upload een `.xlsx`-bestand, kies een provider en start de verwerking. De verwerkte `.xlsx`, de preview, de datatransformatiefunctie en een AI-gegenereerde `.bas`-module voor **VoegNieuwBedrijfToe** en **RegistreerContactmoment** verschijnen in de browser. De AI krijgt voor het genereren van de VBA alleen de vaste werkbladschema's; de VBA wordt nooit op de server uitgevoerd. De interface toont de module en importstappen en biedt beide bestanden apart aan. Controleer VBA-code altijd zelf voordat je deze importeert of inschakelt.
 
+### Prompt-modus (Stap 4)
+
+Op Stap 4 kies je hoe AI-instructies worden gebruikt:
+
+- **Standaard prompt + aanvullingen (Aanbevolen)**: de ingebouwde CRM-structuur (6 tabbladen, keuzelijsten en opmaak) blijft leidend; het optionele tekstveld wordt als aanvullende instructie meegestuurd.
+- **Volledig eigen prompt**: de standaard CRM-mapping wordt niet afgedwongen. Het tekstveld is dan verplicht (max. 6000 tekens) en bepaalt volledig welke tabbladen en kolommen in het resultaatbestand komen. In deze modus worden de tabbladen dynamisch uit de AI-output opgebouwd en is er geen vaste CRM-`.bas`-macro (er verschijnt een melding in plaats van macro's).
+
+De modus wordt als `prompt_mode` (`recommended` of `custom_only`) meegestuurd in de FormData van `POST /api/process`.
+
 ### Losgekoppelde frontend en cloud-deployment
 
 De Flask-backend biedt `GET /api/providers`, `POST /api/test-key` en `POST /api/process`. De providerlijst retourneert alleen de ingestelde URL en modelnaam, nooit sleutels uit `.env`. Een losse frontend stuurt de API-key van de gebruiker in de JSON-body van `/api/test-key` en als `api_key`-form-field van `/api/process`; de backend bewaart deze niet. Verwerkte downloads blijven tijdelijk in het geheugen beschikbaar.
