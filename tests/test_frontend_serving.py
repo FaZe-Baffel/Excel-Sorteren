@@ -54,13 +54,13 @@ def test_unknown_api_paths_return_json_404_even_with_spa(client, spa_dist):
     assert "error" in response.get_json()
 
 
-def test_legacy_template_fallback_when_dist_missing(client, tmp_path, monkeypatch):
+def test_fallback_page_when_dist_missing(client, tmp_path, monkeypatch):
     monkeypatch.setattr(web_app, "FRONTEND_DIST_DIR", tmp_path / "static_frontend")
 
     response = client.get("/")
 
     assert response.status_code == 200
-    assert b"API-key" in response.data
+    assert b"Frontend build ontbreekt" in response.data
     assert "frame-ancestors 'self' https://www.figma.com" in response.headers[
         "Content-Security-Policy"
     ]

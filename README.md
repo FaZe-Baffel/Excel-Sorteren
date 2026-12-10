@@ -1,31 +1,25 @@
 # Excel Sorteren
 
-Native Windows-app in Python/CustomTkinter om `.xlsx`-bestanden volgens een vaste systeem-prompt te herorganiseren. Het volledige bestand wordt lokaal verwerkt; alleen de kolomnamen en het ingestelde aantal eerste gegevensrijen worden naar de gekozen provider gestuurd. Ook Ollama op de eigen computer wordt ondersteund.
+Webapplicatie (Flask-backend met React-frontend) om `.xlsx`-bestanden volgens een vaste systeem-prompt te herorganiseren. Alleen de kolomnamen en het ingestelde aantal eerste gegevensrijen worden naar de gekozen provider gestuurd; het volledige bestand wordt niet geüpload. Ook Ollama op de eigen computer wordt ondersteund.
 
 ## Instellen
 
 1. Installeer Python 3.11 of nieuwer.
 2. Maak in deze map een `.env` aan op basis van `.env.example`.
-3. Vul de API-key, basis-URL en model- of deploymentnaam van je provider in. De app ondersteunt OpenAI, Azure OpenAI, Mistral en Ollama; je kunt de waarden ook in de app aanpassen.
+3. Vul de API-key, basis-URL en model- of deploymentnaam van je provider in. De app ondersteunt OpenAI, Azure OpenAI, Mistral en Ollama; je kunt de waarden ook in de webinterface aanpassen.
 4. Open PowerShell in deze map en voer uit:
 
    ```powershell
    py -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install -r requirements-desktop.txt
-   .\.venv\Scripts\python.exe main.py
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   .\.venv\Scripts\python.exe web_app.py
    ```
 
-De API-key kan ook rechtstreeks in de app worden ingevuld en wordt niet opgeslagen. `.env` hoort naast `main.py` te staan, of naast `main.exe` wanneer de app is gebouwd.
+De API-key kan ook rechtstreeks in de webinterface worden ingevuld en wordt niet opgeslagen. `.env` hoort naast `web_app.py` te staan.
 
 ## Webinterface (browser en Figma)
 
-Dezelfde Excel-verwerking is ook beschikbaar via een browserinterface. Start de webserver vanuit PowerShell:
-
-```powershell
-.\.venv\Scripts\python.exe web_app.py
-```
-
-Open daarna `http://127.0.0.1:8000`. Upload een `.xlsx`-bestand, kies een provider en start de verwerking. De verwerkte `.xlsx`, de preview, de datatransformatiefunctie en een AI-gegenereerde `.bas`-module voor **VoegNieuwBedrijfToe** en **RegistreerContactmoment** verschijnen in de browser. De AI krijgt voor het genereren van de VBA alleen de vaste werkbladschema's; de VBA wordt nooit op de server uitgevoerd. De interface toont de module en importstappen en biedt beide bestanden apart aan. Controleer VBA-code altijd zelf voordat je deze importeert of inschakelt.
+Open na het opstarten van de webserver `http://127.0.0.1:8000`. Upload een `.xlsx`-bestand, kies een provider en start de verwerking. De verwerkte `.xlsx`, de preview, de datatransformatiefunctie en een AI-gegenereerde `.bas`-module voor **VoegNieuwBedrijfToe** en **RegistreerContactmoment** verschijnen in de browser. De AI krijgt voor het genereren van de VBA alleen de vaste werkbladschema's; de VBA wordt nooit op de server uitgevoerd. De interface toont de module en importstappen en biedt beide bestanden apart aan. Controleer VBA-code altijd zelf voordat je deze importeert of inschakelt.
 
 ### Losgekoppelde frontend en cloud-deployment
 
@@ -63,10 +57,6 @@ De plugin UI is een HTML-paneel, geen set versleepbare Figma-frames. Figma-varia
 
 De VBA-module is apart van het `.xlsx`-bestand en moet handmatig worden geïmporteerd en als `.xlsm` worden opgeslagen. VBA werkt alleen in Excel-desktop, niet in Figma of Excel voor het web. De server voert de gegenereerde macro's niet uit.
 
-### Automatische invoer in Excel
-
-Opslaan met de knoppen **Toevoegen aan Bedrijven** en **Toevoegen aan Contactmomenten** maakt een macro-enabled `.xlsm`-bestand. Sta dit eenmalig toe in Excel via **Bestand > Opties > Vertrouwenscentrum > Instellingen voor het Vertrouwenscentrum > Instellingen voor macro's > Toegang tot het VBA-projectobjectmodel vertrouwen**. De bron mag gewoon een `.xlsx` zijn; alleen de uitvoer met automatische invoer wordt `.xlsm`.
-
 ### Ollama
 
 Installeer Ollama en download eerst een model, bijvoorbeeld met `ollama pull llama3.2`. Kies daarna **Ollama (lokaal)** in de app en gebruik de standaard-URL `http://localhost:11434/v1` met de modelnaam die je hebt gedownload. Een API-key is voor de lokale Ollama-server niet nodig. De app accepteert onversleutelde HTTP alleen voor een Ollama-server op localhost; een extern endpoint moet HTTPS gebruiken.
@@ -74,10 +64,6 @@ Installeer Ollama en download eerst een model, bijvoorbeeld met `ollama pull lla
 Het veld **Voorbeeldrijen als context** bepaalt hoeveel beginrijen naar het model worden gestuurd. Stel een waarde tussen 0 en 1000 in (standaard 3); 0 stuurt alleen de kolomnamen. Het daadwerkelijke aantal rijen wordt bovendien beperkt tot het aantal rijen in het bestand.
 
 Bij veel kolommen worden de kolomnamen één keer meegestuurd en bevatten de contextregels alleen niet-lege cellen. AI-code wordt gestreamd; tijdens het genereren toont de statusbalk het aantal ontvangen tekens. De aanvraag-timeout is 10 minuten. De AI krijgt één generatiepoging met `max_tokens=4096`; Ollama gebruikt daarnaast `num_ctx=16384`. De stream wordt afgebroken als dezelfde 300 tekens vier keer achter elkaar worden herhaald.
-
-## Windows-executable bouwen
-
-Voer `build.bat` uit vanuit Verkenner of PowerShell. De standalone executable verschijnt als `dist\main.exe`. Kopieer desgewenst ook je `.env` naast de `.exe`; deel die nooit.
 
 ## Privacy en code-uitvoering
 

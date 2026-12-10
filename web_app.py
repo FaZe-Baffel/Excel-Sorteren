@@ -18,8 +18,8 @@ import jwt
 from cryptography.fernet import Fernet, InvalidToken as FernetInvalidToken
 from flask import (
     Flask,
+    Response,
     jsonify,
-    render_template,
     request,
     send_file,
     send_from_directory,
@@ -435,18 +435,20 @@ def _redact_api_key(message, api_key):
     return message
 
 
-def _render_legacy_index():
-    return render_template(
-        "index.html",
-        providers=PROVIDERS,
-        defaults={
-            name: {
-                "url": os.getenv(settings["url"], settings["default_url"]),
-                "model": os.getenv(settings["model"], settings["default_model"]),
-            }
-            for name, settings in PROVIDERS.items()
-        },
+def _frontend_missing_page():
+    """Statische fallbackpagina als de gebouwde React SPA (static_frontend/) ontbreekt."""
+    html = (
+        "<!doctype html><html lang='nl'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<title>Excel Sorteren</title></head><body>"
+        "<h1>Frontend build ontbreekt</h1>"
+        "<p>De gebouwde React-frontend is niet gevonden in <code>static_frontend/</code>. "
+        "Bouw de frontend met <code>npm run build</code> in <code>frontend/</code> en "
+        "kopieer <code>frontend/dist</code> naar <code>static_frontend/</code>, "
+        "of gebruik de Docker-image waarin dit automatisch gebeurt.</p>"
+        "</body></html>"
     )
+    return Response(html, mimetype="text/html")
 
 
 def _serve_spa_index():
@@ -461,7 +463,7 @@ def index():
     spa_response = _serve_spa_index()
     if spa_response is not None:
         return spa_response
-    return _render_legacy_index()
+    return _frontend_missing_page()
 
 
 @app.get("/<path:filename>")
@@ -474,7 +476,7 @@ def serve_frontend_asset(filename):
         spa_response = _serve_spa_index()
         if spa_response is not None:
             return spa_response
-        return _render_legacy_index()
+        return _frontend_missing_page()
 
 
 def _prune_results(now):

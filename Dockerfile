@@ -21,7 +21,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --from=frontend-build /app/frontend/dist ./static_frontend
 COPY main.py web_app.py ./
-COPY templates ./templates
 
 EXPOSE 8000
 

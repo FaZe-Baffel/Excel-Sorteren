@@ -10,7 +10,6 @@ build
 dist
 tests
 test_*.py
-requirements-desktop.txt
 requirements-dev.txt
 frontend/node_modules
 frontend/dist

@@ -1,6 +1,7 @@
 .env
 *.xlsx
 *.xls
+*.bas
 __pycache__/
 .venv/
 venv/
@@ -8,3 +9,5 @@ dist/
 build/
 *.spec
 *.db
+app.db
+static_frontend/

@@ -38,7 +38,8 @@ class WebAppTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("frame-ancestors 'self' https://www.figma.com", response.headers["Content-Security-Policy"])
-        self.assertIn(b"API-key", response.data)
+        # Zonder static_frontend/ serveert de app een fallbackpagina zonder providerinstellingen.
+        self.assertIn(b"Frontend build ontbreekt", response.data)
         self.assertNotIn(b"OPENAI_API_KEY", response.data)
 
     def test_process_requires_xlsx_upload(self):
